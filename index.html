@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1F3864">
+  <title>Taller ELAM</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+  <header class="barra">
+    <div class="marca">
+      <img src="icons/icon-192.png" alt="" width="32" height="32">
+      <div>
+        <div class="titulo" id="titulo">Taller ELAM</div>
+        <div class="sub" id="subtitulo">Entrar</div>
+      </div>
+    </div>
+    <button class="boton-texto" id="btnSalir" hidden>Salir</button>
+  </header>
+
+  <main id="vista" aria-live="polite"></main>
+
+  <nav class="pestanas" id="pestanas" hidden></nav>
+
+  <div class="velo" id="velo" hidden>
+    <div class="hoja-abajo" role="dialog" aria-modal="true" aria-labelledby="veloTitulo">
+      <h2 id="veloTitulo"></h2>
+      <div id="veloCuerpo"></div>
+    </div>
+  </div>
+
+  <div class="aviso" id="aviso" role="status" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="api.js"></script>
+  <script src="csf.js"></script>
+  <script src="pdf.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

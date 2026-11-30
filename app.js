@@ -1,0 +1,887 @@
+// App del taller — pantallas. Para agregar una pantalla nueva: agrégala en PESTANAS y en PANTALLAS.
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const normal = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+  const OFICINA = ['asesor', 'coordinador', 'jefe de taller', 'gerente de servicio'];
+  const JEFES = ['jefe de taller', 'gerente de servicio'];   // quién asigna mecánicos (el jefe de taller; el gerente de respaldo)
+  const PESTANAS = [
+    { id: 'trabajos', ico: '🔧', texto: 'Mis trabajos', roles: 'todos' },
+    { id: 'ordenes', ico: '📋', texto: 'Órdenes', roles: OFICINA },
+    { id: 'asignar', ico: '👷', texto: 'Asignar', roles: JEFES },
+    { id: 'tablero', ico: '📺', texto: 'Tablero', roles: OFICINA }
+  ];
+
+  let actual = null;          // pestaña abierta
+  let relojes = null;         // intervalo del reloj
+  let refresco = null;        // intervalo de recarga
+
+  // ---------------------------------------------------------------- utilidades de interfaz
+  function aviso(texto) {
+    const a = $('aviso'); a.textContent = texto; a.hidden = false;
+    clearTimeout(aviso.t); aviso.t = setTimeout(() => { a.hidden = true; }, 3000);
+  }
+  function abrirHoja(titulo, html) { $('veloTitulo').textContent = titulo; $('veloCuerpo').innerHTML = html; $('velo').hidden = false; }
+  function cerrarHoja() { $('velo').hidden = true; $('veloCuerpo').innerHTML = ''; }
+  $('velo').addEventListener('click', (e) => { if (e.target.id === 'velo') cerrarHoja(); });
+  function limpiarIntervalos() { clearInterval(relojes); clearInterval(refresco); relojes = refresco = null; }
+  function hhmmss(ms) {
+    ms = Math.max(0, ms); const s = Math.floor(ms / 1000);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+  }
+  function puede(p, rol) { return p.roles === 'todos' || p.roles.indexOf(normal(rol)) >= 0; }
+
+  // ---------------------------------------------------------------- entrar
+  async function pantallaEntrar() {
+    limpiarIntervalos();
+    $('btnSalir').hidden = true; $('pestanas').hidden = true;
+    $('subtitulo').textContent = 'Entrar';
+    $('vista').innerHTML = '<div class="cargando">Cargando…</div>';
+    let usuarios = [];
+    try { usuarios = (await Api.llamar('usuarios')).usuarios; } catch (e) {
+      $('vista').innerHTML = '<div class="tarjeta"><p class="error">' + esc(e.message) + '</p><button class="boton claro" id="reintentar">Reintentar</button></div>';
+      $('reintentar').onclick = pantallaEntrar; return;
+    }
+    const ultimo = localStorage.getItem('taller_ultimo_id') || '';
+    $('vista').innerHTML =
+      '<form class="tarjeta" id="formEntrar" autocomplete="off">' +
+      '<h2>Bienvenido</h2>' +
+      '<label class="campo"><span>¿Quién eres?</span><select id="selUsuario" required>' +
+      '<option value="">Elige tu nombre</option>' +
+      usuarios.map((u) => '<option value="' + esc(u.id) + '"' + (u.id === ultimo ? ' selected' : '') + '>' + esc(u.nombre) + ' · ' + esc(u.rol) + '</option>').join('') +
+      '</select></label>' +
+      '<label class="campo"><span>PIN (6 dígitos)</span><input id="inPin" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" required></label>' +
+      '<button class="boton primario" id="btnEntrar" type="submit">Entrar</button>' +
+      '<p class="error" id="errEntrar" hidden></p>' +
+      '<p class="nota">¿No tienes PIN? Escribe <b>/pin</b> al bot de Telegram del taller.</p>' +
+      '</form>';
+    $('inPin').addEventListener('input', () => { $('inPin').value = $('inPin').value.replace(/\D/g, ''); $('errEntrar').hidden = true; });
+    $('selUsuario').addEventListener('change', () => { $('errEntrar').hidden = true; });
+    $('formEntrar').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const id = $('selUsuario').value, pin = $('inPin').value;
+      const err = $('errEntrar');
+      if (!id) { err.textContent = 'Elige tu nombre.'; err.hidden = false; return; }
+      if (pin.length !== 6) { err.textContent = 'El PIN debe tener 6 dígitos.'; err.hidden = false; return; }
+      $('btnEntrar').disabled = true; $('btnEntrar').textContent = 'Entrando…';
+      try {
+        const r = await Api.llamar('entrar', { id: id, pin: pin });
+        Api.guardarSesion({ token: r.token, usuario: r.usuario });
+        localStorage.setItem('taller_ultimo_id', id);
+        iniciar();
+      } catch (e) {
+        err.textContent = e.message; err.hidden = false;
+        $('btnEntrar').disabled = false; $('btnEntrar').textContent = 'Entrar';
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------- navegación
+  function iniciar() {
+    const s = Api.sesion();
+    if (!s) return pantallaEntrar();
+    $('btnSalir').hidden = false;
+    $('subtitulo').textContent = s.usuario.nombre + ' · ' + s.usuario.rol;
+    const mias = PESTANAS.filter((p) => puede(p, s.usuario.rol));
+    const nav = $('pestanas');
+    nav.innerHTML = mias.map((p) => '<button data-id="' + p.id + '"><span class="ico" aria-hidden="true">' + p.ico + '</span>' + esc(p.texto) + '</button>').join('');
+    nav.hidden = mias.length < 2;
+    nav.querySelectorAll('button').forEach((b) => { b.onclick = () => abrir(b.dataset.id); });
+    abrir(mias[0].id);
+    // Personal de oficina: se cargan los catálogos en segundo plano para que "Nueva orden" abra rápido
+    if (OFICINA.indexOf(normal(s.usuario.rol)) >= 0) setTimeout(() => { datosBase().catch(() => {}); }, 1500);
+  }
+
+  function abrir(id) {
+    limpiarIntervalos(); cerrarHoja();
+    actual = id;
+    $('pestanas').querySelectorAll('button').forEach((b) => b.setAttribute('aria-current', b.dataset.id === id ? 'page' : 'false'));
+    (PANTALLAS[id] || pantallaProximamente)(id);
+  }
+
+  function pantallaProximamente(id) {
+    const p = PESTANAS.find((x) => x.id === id);
+    const parte = { ordenes: '9b', asignar: '9c', tablero: '9d' }[id] || '';
+    $('vista').innerHTML = '<div class="vacio"><div class="icono">' + (p ? p.ico : '🛠') + '</div><h2>' + esc(p ? p.texto : '') + '</h2>' +
+      '<p>Esta pantalla llega en la parte ' + parte + '. Mientras tanto se usa la hoja Taller_Base.</p></div>';
+  }
+
+  // ---------------------------------------------------------------- mis trabajos (mecánico)
+  async function pantallaTrabajos() {
+    const v = $('vista');
+    if (!v.querySelector('.trabajo')) v.innerHTML = '<div class="cargando">Cargando tus trabajos…</div>';
+    let r;
+    try { r = await Api.llamar('misTrabajos'); } catch (e) {
+      if (actual !== 'trabajos') return;
+      v.innerHTML = '<div class="tarjeta"><p class="error">' + esc(e.message) + '</p><button class="boton claro" id="reintentar">Reintentar</button></div>';
+      $('reintentar').onclick = pantallaTrabajos; return;
+    }
+    if (actual !== 'trabajos') return;
+    const desfase = r.ahora - Date.now();   // diferencia entre el reloj del teléfono y el del sistema
+    const motivos = r.motivos || [];
+    if (!r.trabajos.length) {
+      v.innerHTML = '<div class="vacio"><div class="icono">👍</div><h2>Sin trabajos pendientes</h2><p>Cuando te asignen una operación aparecerá aquí y te llegará un aviso en Telegram.</p></div>' + botonActualizar();
+    } else {
+      v.innerHTML = r.trabajos.map((t, k) => tarjetaTrabajo(t, k)).join('') + botonActualizar();
+      r.trabajos.forEach((t, k) => conectarBotones(t, k, motivos));
+    }
+    $('btnActualizar').onclick = () => { $('btnActualizar').textContent = 'Actualizando…'; pantallaTrabajos(); };
+    const tic = () => r.trabajos.forEach((t, k) => {
+      const el = $('reloj' + k); if (!el) return;
+      const ahora = Date.now() + desfase;
+      const ms = t.trabajadoMs + (t.corriendoDesde ? ahora - t.corriendoDesde : 0);
+      el.textContent = hhmmss(ms);
+      const est = t.horas * 3600000;
+      const barra = $('barra' + k);
+      if (barra && est) {
+        barra.firstChild.style.width = Math.min(100, ms / est * 100) + '%';
+        barra.classList.toggle('pasado', ms > est);
+      }
+      const pz = $('pausa' + k);
+      if (pz && t.pausaDesde) pz.textContent = 'En pausa ' + hhmmss(ahora - t.pausaDesde) + ' · ' + t.motivoPausa;
+    });
+    tic();
+    clearInterval(relojes); relojes = setInterval(tic, 1000);
+    clearInterval(refresco); refresco = setInterval(() => { if (actual === 'trabajos' && $('velo').hidden) pantallaTrabajos(); }, 30000);
+  }
+
+  function botonActualizar() {
+    return '<button class="boton claro" id="btnActualizar" style="margin-top:8px">↻ Actualizar</button>';
+  }
+
+  function tarjetaTrabajo(t, k) {
+    const e = normal(t.estatus);
+    const chip = e === 'en proceso' ? '<span class="chip proceso">▶ En proceso</span>'
+      : e === 'pausada' ? '<span class="chip pausa">⏸ En pausa</span>' : '<span class="chip pendiente">Pendiente</span>';
+    let botones;
+    if (e === 'en proceso') botones = '<div class="fila-botones"><button class="boton ambar" data-ev="Pausar">⏸ Pausar</button><button class="boton verde" data-ev="Terminar">✅ Terminar</button></div>';
+    else if (e === 'pausada') botones = '<div class="fila-botones"><button class="boton primario" data-ev="Reanudar">▶ Reanudar</button><button class="boton verde" data-ev="Terminar">✅ Terminar</button></div>';
+    else botones = '<button class="boton primario" style="margin-top:14px" data-ev="Iniciar">▶ Iniciar</button>';
+    return '<article class="tarjeta trabajo" id="trab' + k + '">' +
+      '<div class="cabeza"><span class="orden">' + esc(t.orden) + '</span>' + chip + '</div>' +
+      '<div class="op">' + esc(t.operacion) + '</div>' + verDetalle(t.detalle) +
+      '<div class="reloj"><span class="grande" id="reloj' + k + '">0:00</span>' +
+      '<span class="meta">de ' + (t.horas || '—') + ' h estándar</span></div>' +
+      (t.horas ? '<div class="barra-avance" id="barra' + k + '"><i></i></div>' : '') +
+      (e === 'pausada' ? '<p class="nota" id="pausa' + k + '"></p>' : '') +
+      botones + '</article>';
+  }
+
+  function conectarBotones(t, k, motivos) {
+    $('trab' + k).querySelectorAll('button[data-ev]').forEach((b) => {
+      b.onclick = () => {
+        const ev = b.dataset.ev;
+        if (ev === 'Pausar') {
+          abrirHoja('¿Por qué pausas?', motivos.map((m, i) => '<button class="boton claro" data-m="' + i + '">' + esc(m) + '</button>').join('') +
+            '<button class="boton" style="background:transparent" id="cancelar">Cancelar</button>');
+          $('veloCuerpo').querySelectorAll('button[data-m]').forEach((x) => { x.onclick = () => { cerrarHoja(); enviar(t, 'Pausar', motivos[+x.dataset.m], b); }; });
+          $('cancelar').onclick = cerrarHoja;
+        } else if (ev === 'Terminar') {
+          abrirHoja('¿Terminaste ' + t.operacion + '?', '<button class="boton verde" id="si">Sí, terminar</button><button class="boton" style="background:transparent" id="no">Todavía no</button>');
+          $('si').onclick = () => { cerrarHoja(); enviar(t, 'Terminar', '', b); };
+          $('no').onclick = cerrarHoja;
+        } else {
+          enviar(t, ev, '', b);
+        }
+      };
+    });
+  }
+
+  async function enviar(t, evento, motivo, boton) {
+    const tarjeta = boton.closest('.trabajo');
+    tarjeta.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+    boton.textContent = 'Enviando…';
+    try {
+      const r = await Api.llamar('tiempo', { orden: t.orden, renglon: t.renglon, evento: evento, motivo: motivo });
+      aviso(evento === 'Terminar' ? '✅ Terminado · ' + r.horasReales + ' h reales' + (r.eficiencia !== '' ? ' · ' + r.eficiencia + ' %' : '')
+        : evento === 'Pausar' ? '⏸ En pausa: ' + motivo : evento === 'Reanudar' ? '▶ Reanudado' : '▶ Iniciado');
+    } catch (e) {
+      aviso(e.message);
+    }
+    pantallaTrabajos();
+  }
+
+  // ---------------------------------------------------------------- 9b: órdenes (asesor)
+  const cacheDatos = {};
+  async function datosBase() {
+    if (!cacheDatos.listas) cacheDatos.listas = (await Api.llamar('listas')).listas;
+    if (!cacheDatos.modelos) cacheDatos.modelos = (await Api.llamar('modelos')).modelos;
+    if (!cacheDatos.vins && !cacheDatos.cargandoVins) {
+      cacheDatos.cargandoVins = true;
+      Api.llamar('indiceVin').then((r) => {
+        cacheDatos.vins = r.vins;
+        const inp = $('inVin');   // si ya estaban escribiendo, se muestran las sugerencias al llegar la lista
+        if (inp) inp.dispatchEvent(new Event('input'));
+      }).catch(() => {}).finally(() => { cacheDatos.cargandoVins = false; });
+    }
+    return cacheDatos;
+  }
+
+  /** Busca VIN que coincidan: primero los que terminan con el texto, luego los que empiezan y luego los que lo contienen. */
+  function sugerirVins(texto) {
+    const q = texto.toUpperCase().replace(/\s/g, '');
+    if (q.length < 3 || !cacheDatos.vins) return [];
+    const fin = [], ini = [], med = [];
+    for (const par of cacheDatos.vins) {
+      const v = par[0];
+      if (v === q) continue;
+      if (v.endsWith(q)) fin.push(par); else if (v.startsWith(q)) ini.push(par); else if (v.indexOf(q) >= 0) med.push(par);
+      if (fin.length >= 8) break;
+    }
+    return fin.concat(ini, med).slice(0, 8);
+  }
+  function resaltar(vin, q) {
+    const i = vin.indexOf(q.toUpperCase());
+    return i < 0 ? esc(vin) : esc(vin.slice(0, i)) + '<mark>' + esc(vin.slice(i, i + q.length)) + '</mark>' + esc(vin.slice(i + q.length));
+  }
+  const valores = (lista) => ((cacheDatos.listas || {})[lista] || []).map((x) => x.valor);
+  let filtroOrdenes = 'abiertas';
+
+  async function pantallaOrdenes() {
+    const v = $('vista');
+    const s = Api.sesion();
+    const puedeCrear = ['asesor', 'coordinador', 'gerente de servicio'].indexOf(normal(s.usuario.rol)) >= 0;
+    v.innerHTML = (puedeCrear ? '<button class="boton primario" id="btnNueva">+ Nueva orden</button>' : '') +
+      '<div class="filtro"><button data-f="abiertas">Abiertas</button><button data-f="todas">Todas</button></div>' +
+      '<div id="listaOrdenes"><div class="cargando">Cargando órdenes…</div></div>';
+    if (puedeCrear) $('btnNueva').onclick = () => nuevaOrden(1);
+    v.querySelectorAll('.filtro button').forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.f === filtroOrdenes);
+      b.onclick = () => { filtroOrdenes = b.dataset.f; pantallaOrdenes(); };
+    });
+    let r;
+    try { r = await Api.llamar('ordenes', { estado: filtroOrdenes }); } catch (e) {
+      if (actual === 'ordenes') $('listaOrdenes').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      return;
+    }
+    if (actual !== 'ordenes') return;
+    $('listaOrdenes').innerHTML = r.ordenes.length ? r.ordenes.map((o) => {
+      const e = normal(o.estatus);
+      const chip = o.vencida ? '<span class="chip vencida">⚠️ Vencida</span>'
+        : e === 'terminada' || e === 'entregada' ? '<span class="chip terminada">' + esc(o.estatus) + '</span>'
+        : '<span class="chip pendiente">' + esc(o.estatus || 'Recibida') + '</span>';
+      return '<button class="tarjeta orden-tarjeta" data-o="' + esc(o.orden) + '">' +
+        '<div class="cabeza" style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(o.orden) + ' · ' + esc(o.modelo) + '</b>' + chip + '</div>' +
+        '<div class="linea2">' + esc(o.tipo) + (o.promesa ? ' · promesa ' + esc(o.promesa) : '') + (o.asesor ? ' · ' + esc(o.asesor) : '') + '</div>' +
+        '<div class="barra-avance"><i style="width:' + (o.avance || 0) + '%"></i></div></button>';
+    }).join('') : '<div class="vacio"><div class="icono">📋</div><p>No hay órdenes ' + (filtroOrdenes === 'abiertas' ? 'abiertas' : '') + '.</p></div>';
+    $('listaOrdenes').querySelectorAll('[data-o]').forEach((b) => { b.onclick = () => pantallaDetalle(b.dataset.o); });
+  }
+
+  // Nueva orden en 4 pasos (como el formato de recepción ELAM). El borrador se guarda por si se cierra la app.
+  const INV_CLAVE = 'taller_borrador_orden';
+  function borrador() { try { return JSON.parse(sessionStorage.getItem(INV_CLAVE)) || null; } catch (e) { return null; } }
+  function guardarBorrador(b) { sessionStorage.setItem(INV_CLAVE, JSON.stringify(b)); }
+  const vinValido = (v) => /^[A-HJ-NPR-Z0-9]{8}[0-9X][A-HJ-NPR-Z0-9]{8}$/.test(v);
+  /** Año modelo: 10.º carácter del VIN (ISO 3779), ciclo de 30 años, sin pasar del año siguiente. */
+  function anioDeVin(vin) {
+    const c = String(vin || '').toUpperCase().charAt(9);
+    const letras = 'ABCDEFGHJKLMNPRSTVWXY';
+    let a = letras.indexOf(c) >= 0 ? 2010 + letras.indexOf(c) : /[1-9]/.test(c) ? 2030 + Number(c) : 0;
+    if (!a) return '';
+    while (a > new Date().getFullYear() + 1) a -= 30;
+    return String(a);
+  }
+
+  async function nuevaOrden(paso) {
+    const v = $('vista');
+    v.innerHTML = '<div class="cargando">Preparando…</div>';
+    try { await datosBase(); } catch (e) { v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (actual !== 'ordenes') return;
+    const b = borrador() || { datos: {}, tipos: [], grupos: [], inventario: {}, unidad: null };
+    const d = b.datos;
+    const titulos = ['🚛 Vehículo', '👤 Cliente', '🔧 Servicio', '📋 Inventario', '✍️ Firma del cliente'];
+    const TOTAL = titulos.length;
+    const cab = '<div class="pasos">' + titulos.map((x, n) => '<i class="' + (n + 1 <= paso ? 'hecho' : '') + '"></i>').join('') + '</div>' +
+      '<div class="paso-titulo">Nueva orden · paso ' + paso + ' de ' + TOTAL + '</div><h2>' + titulos[paso - 1] + '</h2>';
+    const campo = (k, etiqueta, extra) => '<label class="campo"><span>' + etiqueta + '</span><input data-k="' + k + '" value="' + esc(d[k] || '') + '" ' + (extra || '') + '></label>';
+    const opciones = (lista, elegidos, attr) => '<div class="opciones">' + valores(lista).map((x) =>
+      '<button type="button" class="opcion" ' + attr + '="' + esc(x) + '" aria-pressed="' + (elegidos.indexOf(x) >= 0) + '">' + esc(x) + '</button>').join('') + '</div>';
+    let cuerpo = '';
+    if (paso === 1) {
+      cuerpo = '<label class="campo" style="margin-bottom:0"><span>VIN · escribe los últimos dígitos o el VIN completo</span><input id="inVin" data-k="VIN" maxlength="17" autocapitalize="characters" autocomplete="off" spellcheck="false" value="' + esc(d.VIN || '') + '"></label>' +
+        '<div class="sugerencias" id="vinSug" hidden></div>' +
+        '<div id="vinEstado"></div>' +
+        '<label class="campo" style="margin-top:12px"><span>Modelo</span><select data-k="Modelo"><option value="">Elige el modelo</option>' +
+        cacheDatos.modelos.map((m) => '<option' + (m.modelo === d.Modelo ? ' selected' : '') + '>' + esc(m.modelo) + '</option>').join('') + '</select></label>' +
+        '<div class="dos">' + campo('Kilometraje', 'Kilometraje', 'inputmode="numeric"') + campo('Placas', 'Placas') + '</div>' +
+        '<div class="dos">' + campo('Color', 'Color') + campo('Anio_modelo', 'Año modelo', 'inputmode="numeric" maxlength="4"') + '</div>' +
+        '<label class="campo"><span>Tipo de carrocería</span>' + opciones('TipoCarroceria', [d.Tipo_carroceria || ''], 'data-carroceria') + '</label>' +
+        '<label class="campo"><span>Nivel de combustible</span>' + opciones('NivelCombustible', [d.Nivel_combustible || ''], 'data-combustible') + '</label>' +
+        campo('Nivel_urea_pct', 'Nivel de urea (%)', 'inputmode="numeric" maxlength="3"');
+    } else if (paso === 2) {
+      cuerpo = '<input type="file" id="archivoCSF" accept="application/pdf,.pdf" hidden>' +
+        '<button type="button" class="boton claro" id="btnCSF">📄 Cargar constancia de situación fiscal (PDF)</button>' +
+        '<div id="csfEstado" style="margin:8px 0 14px">' + (b.desdeCSF ? '<div class="unidad">✔ Datos tomados de la constancia fiscal. Revisa y completa teléfono y correo.</div>' : '<p class="nota">La constancia se lee aquí en el teléfono; el PDF no se sube ni se guarda.</p>') + '</div>' +
+        campo('Razon_social', 'Razón social (como en la constancia fiscal)') + campo('RFC', 'R.F.C.', 'autocapitalize="characters" maxlength="13"') +
+        campo('Regimen_fiscal', 'Régimen fiscal') +
+        '<div class="dos">' + campo('CP_fiscal', 'C.P. fiscal', 'inputmode="numeric" maxlength="5"') + '<span></span></div>' +
+        '<label class="campo"><span>Domicilio fiscal</span><textarea data-k="Domicilio_fiscal" style="min-height:64px">' + esc(d.Domicilio_fiscal || '') + '</textarea></label>' +
+        campo('Telefono', 'Teléfono / celular', 'inputmode="tel"') + campo('Correo', 'Correo', 'inputmode="email"') +
+        campo('Nombre_quien_deja', 'Nombre de quien deja la unidad');
+    } else if (paso === 3) {
+      cuerpo = '<label class="campo"><span>Tipo de servicio (puedes elegir varios)</span>' + opciones('TipoServicio', b.tipos, 'data-tipo') + '</label>' +
+        '<div id="secServicio"></div>' +
+        '<label class="campo"><span>Falla reportada / solicitud del cliente</span><textarea data-k="Falla_reportada">' + esc(d.Falla_reportada || '') + '</textarea></label>' +
+        '<label class="campo"><span>Grupo / sistema</span>' + opciones('GrupoSistema', b.grupos, 'data-grupo') + '</label>' +
+        '<div class="dos">' + campo('Promesa_fecha', 'Promesa (fecha)', 'type="date"') + campo('Promesa_hora', 'Promesa (hora)', 'type="time"') + '</div>';
+    } else if (paso === 5) {
+      const E = window.TALLER_CONFIG.EMPRESA || {};
+      cuerpo = '<div class="unidad" style="background:var(--azul-claro);color:var(--azul)"><b>' + esc(d.Modelo || '') + '</b>' + (d.VIN ? ' · ' + esc(d.VIN) : '') +
+        '<br>' + esc(d.Razon_social || '') + '<br>' + esc(b.tipos.join(', ')) + (d.Kilometraje ? ' · ' + esc(Number(d.Kilometraje).toLocaleString('es-MX')) + ' km' : '') +
+        (esPreventivo(b) && b.servicio ? '<br>Servicio ' + esc(textoServicio(b.servicio)) + ' · ' + (b.opsServicio || []).filter((x) => x.sel !== false).length + ' operaciones' : '') + '</div>' +
+        '<p class="nota" style="margin-top:12px">' + esc(E.LEYENDA || '') + '</p>' +
+        '<p class="nota"><b>' + esc(E.AUTORIZACION || '') + '</b></p>' +
+        '<div class="firma-caja"><canvas id="lienzo" width="600" height="220"></canvas><span class="firma-guia" id="guia">Firme aquí con el dedo</span></div>' +
+        '<div class="fila-botones" style="margin-top:8px"><button type="button" class="boton claro" id="borrarFirma">Borrar firma</button>' +
+        '<button type="button" class="boton claro" id="sinFirma">Sin firma</button></div>';
+    } else {
+      const puntos = valores('Inventario');
+      cuerpo = '<p class="nota">Todo inicia en ✓. Toca lo que falte o esté dañado para marcarlo ✗.</p>' +
+        '<div class="inventario">' + puntos.map((x) => {
+          const ok = b.inventario[x] !== false;
+          return '<button type="button" class="inv" data-inv="' + esc(x) + '" aria-pressed="' + ok + '"><b>' + (ok ? '✓' : '✗') + '</b>' + esc(x) + '</button>';
+        }).join('') + '</div>' +
+        '<label class="campo" style="margin-top:14px"><span>Detalles / daños de la unidad (golpes, rayones, faltantes)</span><textarea data-k="Detalles_danios">' + esc(d.Detalles_danios || '') + '</textarea></label>';
+    }
+    v.innerHTML = '<form class="tarjeta" id="formOrden" novalidate>' + cab + cuerpo +
+      '<p class="error" id="errOrden" hidden></p>' +
+      '<div class="fila-botones">' + (paso > 1 ? '<button type="button" class="boton claro" id="atras">← Atrás</button>' : '<button type="button" class="boton claro" id="cancelarOrden">Cancelar</button>') +
+      '<button type="submit" class="boton primario" id="siguiente">' + (paso < TOTAL ? 'Siguiente →' : 'Crear orden') + '</button></div></form>';
+
+    const leer = () => {
+      v.querySelectorAll('[data-k]').forEach((el) => { d[el.dataset.k] = el.value.trim(); });
+      if (d.VIN) d.VIN = d.VIN.toUpperCase().replace(/\s/g, '');
+      guardarBorrador(b);
+    };
+    const error = (t) => { $('errOrden').textContent = t; $('errOrden').hidden = !t; };
+    const unaOpcion = (attr, k) => v.querySelectorAll('[' + attr + ']').forEach((x) => {
+      x.onclick = () => { d[k] = x.getAttribute(attr) === d[k] ? '' : x.getAttribute(attr);
+        v.querySelectorAll('[' + attr + ']').forEach((y) => y.setAttribute('aria-pressed', y.getAttribute(attr) === d[k])); guardarBorrador(b); };
+    });
+    const variasOpciones = (attr, arr) => v.querySelectorAll('[' + attr + ']').forEach((x) => {
+      x.onclick = () => { const val = x.getAttribute(attr); const i = arr.indexOf(val);
+        if (i >= 0) arr.splice(i, 1); else arr.push(val);
+        x.setAttribute('aria-pressed', arr.indexOf(val) >= 0); guardarBorrador(b); error(''); };
+    });
+
+    if (paso === 1) {
+      unaOpcion('data-carroceria', 'Tipo_carroceria');
+      unaOpcion('data-combustible', 'Nivel_combustible');
+      const pintarVin = () => {
+        const vin = $('inVin').value.toUpperCase().replace(/\s/g, '');
+        const est = $('vinEstado');
+        if (!vin) { est.innerHTML = '<p class="nota">Si no hay VIN, elige el modelo.</p>'; return; }
+        if (vin.length < 17) {
+          est.innerHTML = '<p class="nota">' + vin.length + ' de 17 caracteres' +
+            (vin.length >= 3 && !cacheDatos.vins ? ' · cargando lista de VIN…' : vin.length >= 3 && !sugerirVins(vin).length ? ' · sin coincidencias en el registro de ventas' : '') + '</p>';
+          return;
+        }
+        if (!vinValido(vin)) { est.innerHTML = '<p class="vin-mal">VIN inválido: sin I, O ni Q, y el 9.º debe ser número o X.</p>'; return; }
+        // Año modelo desde el 10.º carácter del VIN
+        const anio = anioDeVin(vin);
+        const inAnio = v.querySelector('[data-k="Anio_modelo"]');
+        if (anio && inAnio && !inAnio.value) { inAnio.value = anio; d.Anio_modelo = anio; guardarBorrador(b); }
+        est.innerHTML = '<p class="vin-ok">✓ VIN válido' + (anio ? ' · año ' + anio : '') + ' · buscando la unidad…</p>';
+        Api.llamar('buscarVin', { vin: vin }).then((r) => {
+          if ($('inVin') === null || $('inVin').value.toUpperCase().replace(/\s/g, '') !== vin) return;
+          if (r.unidad) {
+            b.unidad = r.unidad;
+            ['Modelo', 'No_motor', 'Razon_social', 'Fecha_venta'].forEach((k) => { if (r.unidad[k] && !d[k]) d[k] = r.unidad[k]; });
+            const sel = v.querySelector('select[data-k="Modelo"]');
+            if (sel && r.unidad.Modelo) { if (![...sel.options].some((o) => o.value === r.unidad.Modelo)) sel.add(new Option(r.unidad.Modelo)); sel.value = r.unidad.Modelo; }
+            est.innerHTML = '<div class="unidad">✔ ' + esc(r.unidad.Modelo) + ' · motor ' + esc(r.unidad.No_motor) + '<br>' + esc(r.unidad.Razon_social) +
+              (r.unidad.Fecha_venta ? ' · vendida ' + esc(r.unidad.Fecha_venta) : '') + '</div>';
+            guardarBorrador(b);
+          } else {
+            est.innerHTML = '<p class="vin-ok">✓ VIN válido · no está en el registro de ventas: elige el modelo.</p>';
+          }
+        }).catch((e) => { est.innerHTML = '<p class="vin-mal">' + esc(e.message) + '</p>'; });
+      };
+      const pintarSugerencias = () => {
+        const q = $('inVin').value.toUpperCase().replace(/\s/g, '');
+        const lista = vinValido(q) ? [] : sugerirVins(q);
+        const caja = $('vinSug');
+        if (!lista.length) { caja.hidden = true; caja.innerHTML = ''; return; }
+        caja.innerHTML = lista.map((p) => '<button type="button" data-vin="' + esc(p[0]) + '"><span>' + resaltar(p[0], q) + '</span><span class="mod">' + esc(p[1]) + '</span></button>').join('');
+        caja.hidden = false;
+        caja.querySelectorAll('[data-vin]').forEach((x) => {
+          x.onclick = () => { $('inVin').value = x.dataset.vin; caja.hidden = true; d.VIN = x.dataset.vin; guardarBorrador(b); pintarVin(); };
+        });
+      };
+      $('inVin').addEventListener('input', () => { $('inVin').value = $('inVin').value.toUpperCase(); pintarVin(); pintarSugerencias(); error(''); });
+      pintarVin();
+    }
+    if (paso === 2) {
+      $('btnCSF').onclick = () => $('archivoCSF').click();
+      $('archivoCSF').onchange = async () => {
+        const archivo = $('archivoCSF').files[0];
+        const est = $('csfEstado');
+        if (!archivo) return;
+        est.innerHTML = '<p class="nota">Leyendo la constancia…</p>';
+        try {
+          const r = await window.LectorCSF.leerArchivo(archivo);
+          if (!r.ok) {
+            est.innerHTML = '<p class="vin-mal">' + (r.esConstancia ? 'No pude leer el RFC o la razón social de esta constancia.' : 'Este PDF no parece una constancia de situación fiscal.') + ' Captura los datos a mano.</p>';
+            return;
+          }
+          leer();
+          ['RFC', 'Razon_social', 'Regimen_fiscal', 'CP_fiscal', 'Domicilio_fiscal'].forEach((k) => {
+            if (r.datos[k]) {
+              d[k] = r.datos[k];
+              const el = v.querySelector('[data-k="' + k + '"]');
+              if (el) el.value = r.datos[k];
+            }
+          });
+          b.desdeCSF = true; guardarBorrador(b); error('');
+          est.innerHTML = '<div class="unidad">✔ ' + esc(r.datos.tipo) + ' · RFC ' + esc(r.datos.RFC) + '<br>' + esc(r.datos.Razon_social) +
+            (r.faltan.length ? '<br>⚠️ Revisa a mano: ' + esc(r.faltan.join(', ').replace(/_/g, ' ')) : '') +
+            '<br>Completa teléfono y correo.</div>';
+          const tel = v.querySelector('[data-k="Telefono"]'); if (tel && !tel.value) tel.focus();
+        } catch (e) {
+          est.innerHTML = '<p class="vin-mal">' + esc(e.message) + '</p>';
+        } finally {
+          $('archivoCSF').value = '';
+        }
+      };
+    }
+    if (paso === 3) {
+      variasOpciones('data-tipo', b.tipos); variasOpciones('data-grupo', b.grupos);
+      v.querySelectorAll('[data-tipo]').forEach((x) => { const antes = x.onclick; x.onclick = () => { antes(); pintarServicio(b, d); }; });
+      pintarServicio(b, d);
+    }
+    if (paso === 4) v.querySelectorAll('[data-inv]').forEach((x) => {
+      x.onclick = () => { const k = x.dataset.inv; b.inventario[k] = b.inventario[k] === false;
+        const ok = b.inventario[k] !== false; x.setAttribute('aria-pressed', ok); x.querySelector('b').textContent = ok ? '✓' : '✗'; guardarBorrador(b); };
+    });
+    if (paso === 5) prepararFirma(b, error);
+
+    if ($('atras')) $('atras').onclick = () => { leer(); nuevaOrden(paso - 1); };
+    if ($('cancelarOrden')) $('cancelarOrden').onclick = () => {
+      abrirHoja('¿Descartar esta orden?', '<button class="boton claro" style="color:var(--rojo)" id="siDescartar">Sí, descartar</button><button class="boton" style="background:transparent" id="noDescartar">Seguir capturando</button>');
+      $('siDescartar').onclick = () => { sessionStorage.removeItem(INV_CLAVE); cerrarHoja(); pantallaOrdenes(); };
+      $('noDescartar').onclick = cerrarHoja;
+    };
+    $('formOrden').onsubmit = async (ev) => {
+      ev.preventDefault(); leer(); error('');
+      if (paso === 1) {
+        if (d.VIN && !vinValido(d.VIN)) return error('Revisa el VIN: 17 caracteres, sin I, O ni Q, y el 9.º número o X.');
+        if (!d.VIN && !d.Modelo) return error('Escribe el VIN o elige el modelo.');
+        if (!d.Modelo) return error('Elige el modelo.');
+        if (!/^\d+$/.test(String(d.Kilometraje || '').replace(/,/g, ''))) return error('Escribe el kilometraje (solo números).');
+        d.Kilometraje = String(d.Kilometraje).replace(/,/g, '');
+        guardarBorrador(b);
+      }
+      if (paso === 2) {
+        if (!d.Razon_social) return error('Escribe la razón social del cliente o carga su constancia fiscal.');
+        d.RFC = String(d.RFC || '').toUpperCase().replace(/\s/g, '');
+        if (d.RFC && !/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(d.RFC)) return error('Revisa el RFC: 12 caracteres (empresa) o 13 (persona física).');
+        if (d.CP_fiscal && !/^\d{5}$/.test(d.CP_fiscal)) return error('El código postal fiscal debe tener 5 números.');
+        if (d.Correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.Correo)) return error('Revisa el correo.');
+        guardarBorrador(b);
+      }
+      if (paso === 3) {
+        if (!b.tipos.length) return error('Elige al menos un tipo de servicio.');
+        if (esPreventivo(b) && b.servTabla && !b.servicio) return error('Elige qué servicio de mantenimiento es (por kilometraje o por tiempo).');
+        if (!d.Falla_reportada) d.Falla_reportada = esPreventivo(b) && b.servicio ? 'Servicio de mantenimiento preventivo ' + textoServicio(b.servicio) : '';
+        if (!d.Falla_reportada) return error('Escribe la falla reportada o lo que pide el cliente.');
+        guardarBorrador(b);
+      }
+      if (paso === 5 && !b.firma && !b.sinFirma) return error('Pide al cliente que firme, o toca "Sin firma".');
+      if (paso < TOTAL) return nuevaOrden(paso + 1);
+
+      // Crear
+      const btn = $('siguiente'); btn.disabled = true; btn.textContent = 'Creando…';
+      const datos = Object.assign({}, d, { Grupo_sistema: b.grupos.join(', '), Kilometraje: String(d.Kilometraje || '').replace(/\D/g, '') });
+      if (datos.Promesa_fecha) { const p = datos.Promesa_fecha.split('-'); datos.Promesa_fecha = p[2] + '/' + p[1] + '/' + p[0]; }
+      if (b.firma) datos.Firma_cliente = b.firma;
+      const inventario = valores('Inventario').map((x) => ({ punto: x, estado: b.inventario[x] !== false }));
+      // Operaciones del servicio de mantenimiento (solo si es preventivo)
+      const opsServ = esPreventivo(b) && b.servicio ? (b.opsServicio || []).filter((x) => x.sel !== false).map((x) => ({
+        operacion: x.operacion, accion: x.accion, accionTexto: x.accionTexto, noParte: x.noParte, cantidad: x.cantidad, horas: x.horas })) : [];
+      if (opsServ.length) datos.Servicio_mantenimiento = textoServicio(b.servicio);
+      try {
+        const r = await Api.llamar('crearOrden', { datos: datos, tipos: b.tipos, inventario: inventario, operaciones: opsServ,
+          agrupar: true, servicioTexto: opsServ.length ? textoServicio(b.servicio) : '', intervalo: b.servicio ? b.servicio.intervalo : '' });
+        sessionStorage.removeItem(INV_CLAVE);
+        // Datos para el PDF (los mismos que se guardaron)
+        const ahora = new Date();
+        const paraPDF = Object.assign({}, datos, {
+          No_orden_app: r.orden, Tipo_servicio: r.tipoPortal, Tipos_servicio_app: b.tipos.join(', '),
+          Asesor: datos.Asesor || Api.sesion().usuario.nombre, Anio_modelo: datos.Anio_modelo || anioDeVin(datos.VIN),
+          Ingreso_fecha: ahora.toLocaleDateString('es-MX'), Ingreso_hora: ahora.toTimeString().slice(0, 5),
+          Fecha_venta: b.unidad && b.unidad.Fecha_venta ? b.unidad.Fecha_venta : datos.Fecha_venta || '',
+          No_motor: datos.No_motor || (b.unidad ? b.unidad.No_motor : '')
+        });
+        const invPDF = inventario.map((x) => ({ punto: x.punto, estado: x.estado ? '✓' : '✗' }));
+        const puedeAsignar = JEFES.indexOf(normal(Api.sesion().usuario.rol)) >= 0;
+        v.innerHTML = '<div class="tarjeta exito"><div style="font-size:40px">✅</div><div>Orden creada</div><div class="num">' + esc(r.orden) + '</div>' +
+          '<p class="nota">Tipo para el portal: <b>' + esc(r.tipoPortal) + '</b>. El aviso 🆕 ya va en camino al grupo.</p>' +
+          '<button class="boton verde" id="pdfOrden">📄 PDF para el cliente</button>' +
+          (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarYa">👷 Asignar mecánico</button>' : '') +
+          '<button class="boton claro" style="margin-top:10px" id="otraOrden">+ Otra orden</button>' +
+          '<button class="boton claro" style="margin-top:10px" id="verOrdenes">Ver órdenes</button></div>';
+        const opsPDF = opsServ.length ? agruparLocal(opsServ, textoServicio(b.servicio)) : [];
+        $('pdfOrden').onclick = () => generarPDF({ orden: paraPDF, inventario: invPDF, operaciones: opsPDF }, $('pdfOrden'));
+        if (puedeAsignar) $('asignarYa').onclick = () => { abrir('asignar'); pantallaAsignarOrden(r.orden); };
+        $('otraOrden').onclick = () => nuevaOrden(1);
+        $('verOrdenes').onclick = pantallaOrdenes;
+      } catch (e) {
+        error(e.message); btn.disabled = false; btn.textContent = 'Crear orden';
+      }
+    };
+    window.scrollTo(0, 0);
+  }
+
+  // ---------------------------------------------------------------- servicio de mantenimiento (paso 3)
+  const esPreventivo = (b) => b.tipos.some((t) => /preventivo/.test(normal(t)));
+  const fmtNum = (n) => Number(n).toLocaleString('es-MX');
+  /** Igual que agruparServicio_ de la puerta: grupo con tiempo (prioridad) y grupo sin tiempo, con su detalle. */
+  function agruparLocal(ops, texto) {
+    const linea = (x) => '• ' + x.operacion + (x.accionTexto ? ' (' + x.accionTexto + ')' : '') + (x.noParte ? ' · ' + x.noParte + (x.cantidad ? ' × ' + x.cantidad : '') : '') + (Number(x.horas) ? ' · ' + x.horas + ' h' : '');
+    const con = ops.filter((x) => Number(x.horas) > 0), sin = ops.filter((x) => !(Number(x.horas) > 0));
+    const g = [];
+    if (con.length) g.push({ operacion: 'Servicio ' + texto + ' · operaciones con tiempo (' + con.length + ')', horas: Math.round(con.reduce((s, x) => s + Number(x.horas), 0) * 100) / 100, detalle: con.map(linea).join('\n') });
+    if (sin.length) g.push({ operacion: 'Servicio ' + texto + ' · inspecciones y revisiones sin tiempo (' + sin.length + ')', horas: 0, detalle: sin.map(linea).join('\n') });
+    return g;
+  }
+  /** Lista desplegable con el detalle de un grupo de servicio. */
+  const verDetalle = (det) => det ? '<details style="margin-top:4px"><summary class="nota" style="cursor:pointer">Ver lo que incluye (' + det.split('\n').length + ')</summary>' +
+    '<div class="nota" style="white-space:pre-line;margin-top:4px">' + esc(det) + '</div></details>' : '';
+
+  function textoServicio(s) {
+    return fmtNum(s.intervalo) + (s.unidad === 'horas' ? ' h motor' : ' km') + (s.meses ? ' / ' + s.meses + ' meses' : '');
+  }
+
+  async function pintarServicio(b, d) {
+    const caja = $('secServicio');
+    if (!caja) return;
+    if (!esPreventivo(b)) { caja.innerHTML = ''; return; }
+    if (!d.Modelo) { caja.innerHTML = '<p class="nota">Elige el modelo en el paso 1 para ver sus servicios.</p>'; return; }
+    // Lista de servicios del modelo (una sola vez por modelo)
+    if (!b.servLista || b.servModelo !== d.Modelo) {
+      caja.innerHTML = '<p class="nota">Cargando servicios del ' + esc(d.Modelo) + '…</p>';
+      try {
+        const r = await Api.llamar('serviciosModelo', { modelo: d.Modelo });
+        b.servLista = r.servicios || []; b.servModelo = d.Modelo; b.servTabla = b.servLista.length > 0;
+        if (!b.servTabla) { b.servicio = null; b.opsServicio = []; }
+        guardarBorrador(b);
+      } catch (e) { caja.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    }
+    if (!$('secServicio')) return;
+    if (!b.servTabla) { caja.innerHTML = '<div class="tarjeta"><p class="nota">El ' + esc(d.Modelo) + ' no tiene tabla de mantenimiento cargada: describe el servicio en la falla reportada.</p></div>'; return; }
+    const por = b.servPor || 'km';
+    const km = Number(d.Kilometraje) || 0;
+    const sugerido = (b.servLista.find((s) => s.intervalo >= km) || b.servLista[b.servLista.length - 1]).intervalo;
+    let chips;
+    if (por === 'km') {
+      chips = b.servLista.map((s) => '<button type="button" class="opcion" data-serv="' + s.intervalo + '" aria-pressed="' + (!!b.servicio && b.servicio.intervalo === s.intervalo) + '">' +
+        (s.intervalo === sugerido && km ? '⭐ ' : '') + fmtNum(s.intervalo) + (s.unidad === 'horas' ? ' h' : ' km') + '</button>').join('');
+    } else {
+      const vistos = {};
+      chips = b.servLista.filter((s) => s.meses && !vistos[s.meses] && (vistos[s.meses] = true)).map((s) =>
+        '<button type="button" class="opcion" data-serv="' + s.intervalo + '" aria-pressed="' + (!!b.servicio && b.servicio.intervalo === s.intervalo) + '">' + s.meses + ' meses</button>').join('');
+      if (!chips) chips = '<p class="nota">Esta tabla no trae servicios por tiempo.</p>';
+    }
+    const ops = b.opsServicio || [];
+    const sel = ops.filter((x) => x.sel !== false);
+    const horas = Math.round(sel.reduce((s2, x) => s2 + (Number(x.horas) || 0), 0) * 100) / 100;
+    // Se muestran en 2 grupos: primero las que tienen tiempo (prioridad), luego las de 0 h
+    const fila = (x, i) => '<label style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--borde)"><input type="checkbox" data-opserv="' + i + '"' + (x.sel !== false ? ' checked' : '') + ' style="width:20px;height:20px">' +
+      '<span>' + esc(x.operacion) + ' <span class="nota">· ' + esc(x.accionTexto) + '</span><br><span class="nota">' + (x.noParte ? esc(x.noParte) + ' × ' + esc(x.cantidad) + ' · ' : '') + x.horas + ' h</span></span></label>';
+    const conT = ops.map((x, i) => [x, i]).filter((p) => Number(p[0].horas) > 0);
+    const sinT = ops.map((x, i) => [x, i]).filter((p) => !(Number(p[0].horas) > 0));
+    const nSel = (arr) => arr.filter((p) => p[0].sel !== false).length;
+    caja.innerHTML = '<div class="tarjeta" style="background:var(--azul-claro)"><h2 style="margin-bottom:8px">🛠 ¿Qué servicio es?</h2>' +
+      '<div class="filtro" style="margin-top:0"><button type="button" data-por="km" aria-pressed="' + (por === 'km') + '">Por kilometraje</button>' +
+      '<button type="button" data-por="tiempo" aria-pressed="' + (por === 'tiempo') + '">Por tiempo</button></div>' +
+      (por === 'km' && km ? '<p class="nota">⭐ sugerido por los ' + fmtNum(km) + ' km de la unidad</p>' : '') +
+      '<div class="opciones">' + chips + '</div>' +
+      (b.servicio ? '<p style="margin:12px 0 6px"><b>Servicio ' + esc(textoServicio(b.servicio)) + '</b> · ' + sel.length + ' de ' + ops.length + ' operaciones · ' + horas + ' h estándar</p>' +
+        '<p class="nota" style="margin:0 0 6px">Se asigna completo a un solo mecánico, en 2 grupos.</p>' +
+        '<div style="max-height:340px;overflow:auto;background:#fff;border-radius:10px;padding:4px 10px">' +
+        (conT.length ? '<div class="paso-titulo" style="margin-top:8px">🔧 1. Con tiempo · prioridad · ' + nSel(conT) + ' de ' + conT.length + ' · ' + horas + ' h</div>' + conT.map((p) => fila(p[0], p[1])).join('') : '') +
+        (sinT.length ? '<div class="paso-titulo" style="margin-top:12px">🔍 2. Sin tiempo (inspecciones y revisiones) · ' + nSel(sinT) + ' de ' + sinT.length + '</div>' + sinT.map((p) => fila(p[0], p[1])).join('') : '') +
+        '</div>' : '') +
+      '</div>';
+    caja.querySelectorAll('[data-por]').forEach((x) => { x.onclick = () => { b.servPor = x.dataset.por; guardarBorrador(b); pintarServicio(b, d); }; });
+    caja.querySelectorAll('[data-serv]').forEach((x) => {
+      x.onclick = async () => {
+        const k = Number(x.dataset.serv);
+        x.textContent = 'Cargando…';
+        try {
+          const r = await Api.llamar('serviciosModelo', { modelo: d.Modelo, km: k });
+          b.servicio = { intervalo: r.intervalo, unidad: r.unidad, meses: r.meses, por: b.servPor || 'km' };
+          b.opsServicio = r.operaciones.map((o) => Object.assign({ sel: true }, o));
+          guardarBorrador(b);
+        } catch (e) { aviso(e.message); }
+        pintarServicio(b, d);
+      };
+    });
+    caja.querySelectorAll('[data-opserv]').forEach((c) => { c.onchange = () => { b.opsServicio[+c.dataset.opserv].sel = c.checked; guardarBorrador(b); pintarServicio(b, d); }; });
+  }
+
+  // ---------------------------------------------------------------- firma del cliente
+  function prepararFirma(b, error) {
+    const c = $('lienzo'), ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0B1F44';
+    if (b.firma) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, c.width, c.height); img.src = b.firma; $('guia').hidden = true; }
+    if (b.sinFirma) $('guia').textContent = 'Sin firma (el cliente firmará después)';
+    let dibujando = false, trazos = 0;
+    const punto = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+    c.addEventListener('pointerdown', (e) => { dibujando = true; c.setPointerCapture(e.pointerId); const p = punto(e); ctx.beginPath(); ctx.moveTo(p[0], p[1]); $('guia').hidden = true; error(''); });
+    c.addEventListener('pointermove', (e) => { if (!dibujando) return; const p = punto(e); ctx.lineTo(p[0], p[1]); ctx.stroke(); trazos++; });
+    const fin = () => {
+      if (!dibujando) return; dibujando = false;
+      if (trazos < 3) return;
+      // Se guarda reducida para que quepa en una celda de la hoja
+      const ch = document.createElement('canvas'); ch.width = 450; ch.height = 165;
+      const x = ch.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, ch.width, ch.height); x.drawImage(c, 0, 0, ch.width, ch.height);
+      let url = ch.toDataURL('image/png');
+      if (url.length > 40000) url = ch.toDataURL('image/jpeg', 0.7);
+      b.firma = url; b.sinFirma = false; guardarBorrador(b);
+    };
+    c.addEventListener('pointerup', fin); c.addEventListener('pointercancel', fin); c.addEventListener('pointerleave', fin);
+    $('borrarFirma').onclick = () => {
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); trazos = 0;
+      b.firma = null; guardarBorrador(b); $('guia').hidden = false; $('guia').textContent = 'Firme aquí con el dedo';
+    };
+    $('sinFirma').onclick = () => {
+      abrirHoja('¿Crear la orden sin firma?', '<p class="nota">El PDF dirá "Sin firma del cliente".</p>' +
+        '<button class="boton claro" id="siSinFirma">Sí, sin firma</button><button class="boton" style="background:transparent" id="noSinFirma">Que firme</button>');
+      $('siSinFirma').onclick = () => { b.sinFirma = true; b.firma = null; guardarBorrador(b); cerrarHoja(); $('borrarFirma').click(); $('guia').textContent = 'Sin firma (el cliente firmará después)'; error(''); };
+      $('noSinFirma').onclick = cerrarHoja;
+    };
+  }
+
+  // ---------------------------------------------------------------- PDF
+  async function generarPDF(datos, boton) {
+    const antes = boton.textContent;
+    boton.disabled = true; boton.textContent = 'Generando PDF…';
+    try {
+      const blob = await window.PDFOrden.crear(datos);
+      window.PDFOrden.opciones(blob, 'Orden_' + (datos.orden.No_orden_app || 'servicio') + '.pdf', abrirHoja, cerrarHoja, aviso);
+    } catch (e) { aviso(e.message); }
+    boton.disabled = false; boton.textContent = antes;
+  }
+
+  // ---------------------------------------------------------------- detalle de una orden
+  let turno = 0;   // evita que una pantalla vieja (que aún cargaba) tape a la nueva
+  async function pantallaDetalle(numero) {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<div class="cargando">Cargando ' + esc(numero) + '…</div>';
+    let r;
+    try { r = await Api.llamar('orden', { orden: numero }); } catch (e) { if (mi === turno) v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (mi !== turno) return;
+    const o = r.orden;
+    const puedeAsignar = JEFES.indexOf(normal(Api.sesion().usuario.rol)) >= 0;
+    v.innerHTML = '<button class="boton claro" id="volver" style="margin-bottom:12px">← Órdenes</button>' +
+      '<div class="tarjeta"><div style="display:flex;justify-content:space-between;gap:8px"><h2 style="margin:0">' + esc(o.No_orden_app) + ' · ' + esc(o.Modelo) + '</h2>' +
+      '<span class="chip pendiente">' + esc(o.Estatus_app || 'Recibida') + '</span></div>' +
+      '<p class="nota">' + esc(o.Razon_social || '') + (o.VIN ? '<br>VIN ' + esc(o.VIN) : '') + (o.Anio_modelo ? ' · ' + esc(o.Anio_modelo) : '') +
+      (o.Kilometraje ? ' · ' + esc(Number(o.Kilometraje).toLocaleString('es-MX')) + ' km' : '') + '<br>' + esc(o.Tipo_servicio || '') +
+      (o.Promesa_hora ? ' · promesa ' + esc((o.Promesa_fecha || '') + ' ' + o.Promesa_hora) : '') + '</p>' +
+      '<div class="barra-avance"><i style="width:' + (r.avance.avance || 0) + '%"></i></div>' +
+      '<p class="nota">Avance ' + (r.avance.avance || 0) + ' %' + (r.avance.faltante !== undefined ? ' · faltan ' + r.avance.faltante + ' h' : '') + '</p></div>' +
+      '<div class="tarjeta"><h2>Operaciones</h2>' + (r.operaciones.length ? r.operaciones.map((op) =>
+        '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--borde)"><span>' + esc(op.operacion) +
+        '<br><span class="nota">' + esc(op.mecanico || 'Sin mecánico') + ' · ' + op.horas + ' h</span>' + verDetalle(op.detalle) + '</span><span class="chip ' +
+        ({ 'en proceso': 'proceso', pausada: 'pausa', terminada: 'terminada' }[normal(op.estatus)] || 'pendiente') + '">' + esc(op.estatus) + '</span></div>').join('')
+        : '<p class="nota">Todavía no tiene operaciones asignadas.</p>') + '</div>' +
+      '<button class="boton verde" id="pdfDetalle">📄 PDF para el cliente</button>' +
+      (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarDetalle">👷 Asignar mecánico</button>' : '');
+    $('volver').onclick = pantallaOrdenes;
+    $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones }, $('pdfDetalle'));
+    if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
+  }
+
+  // ---------------------------------------------------------------- 9c: asignar (jefe de taller)
+  async function pantallaAsignar() {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<h2>👷 Asignar mecánico</h2><p class="nota">Elige la orden.</p><div id="listaAsignar"><div class="cargando">Cargando órdenes…</div></div>';
+    let r;
+    try { r = await Api.llamar('ordenes', { estado: 'abiertas' }); } catch (e) { if (mi === turno) $('listaAsignar').innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (mi !== turno) return;
+    $('listaAsignar').innerHTML = r.ordenes.length ? r.ordenes.map((o) =>
+      '<button class="tarjeta orden-tarjeta" data-o="' + esc(o.orden) + '"><b>' + esc(o.orden) + ' · ' + esc(o.modelo) + '</b>' +
+      (o.vencida ? ' <span class="chip vencida">⚠️ Vencida</span>' : '') + '<div class="linea2">' + esc(o.tipo) + (o.promesa ? ' · promesa ' + esc(o.promesa) : '') +
+      ' · avance ' + (o.avance || 0) + ' %</div></button>').join('') : '<div class="vacio"><p>No hay órdenes abiertas.</p></div>';
+    $('listaAsignar').querySelectorAll('[data-o]').forEach((b) => { b.onclick = () => pantallaAsignarOrden(b.dataset.o); });
+  }
+
+  let cacheUsuarios = null;
+  /** Personas que pueden trabajar una operación: primero mecánicos/electromecánico, luego el resto del taller. */
+  async function tecnicos() {
+    if (!cacheUsuarios) cacheUsuarios = (await Api.llamar('usuarios')).usuarios;
+    const mec = cacheUsuarios.filter((u) => /mecanico/.test(normal(u.rol)));
+    return mec.concat(cacheUsuarios.filter((u) => !/mecanico/.test(normal(u.rol))));
+  }
+
+  async function pantallaAsignarOrden(numero, intervalo) {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<div class="cargando">Cargando ' + esc(numero) + '…</div>';
+    let r, tecs, serv;
+    try {
+      [r, tecs] = await Promise.all([Api.llamar('orden', { orden: numero }), tecnicos()]);
+      serv = await Api.llamar('serviciosModelo', { modelo: r.orden.Modelo, km: intervalo !== undefined ? intervalo : (r.orden.Kilometraje || '') });
+      // Orden sin kilometraje: se muestra el primer intervalo y se pide elegir el correcto
+      if (!serv.intervalo && serv.intervalos.length) {
+        serv = await Api.llamar('serviciosModelo', { modelo: r.orden.Modelo, km: serv.intervalos[0] });
+        serv.sinKm = true;
+      }
+    } catch (e) { if (mi === turno) v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (mi !== turno) return;
+    const o = r.orden;
+    const sinPersona = r.operaciones.filter((op) => !op.mecanico && normal(op.estatus) !== 'terminada');
+    const yaTraeServicio = r.operaciones.some((op) => /^mantenimiento/.test(normal(op.origen)));
+    const opcionesTec = (sel, vacio) => '<option value="">' + (vacio || 'Elige quién la hace') + '</option>' + tecs.map((t) => '<option value="' + esc(t.nombre) + '"' + (normal(t.nombre) === normal(sel) ? ' selected' : '') + '>' + esc(t.nombre) + ' · ' + esc(t.rol) + '</option>').join('');
+    const selPorOp = (attr, i, sel) => '<select ' + attr + '="' + i + '" style="margin-top:6px;font-size:15px;padding:8px">' + opcionesTec(sel || '', '— la misma persona del servicio —') + '</select>';
+    const carrito = [];
+    // Persona que ya tiene el servicio (para que los extras vayan por omisión con la misma persona)
+    const mecServicio = (r.operaciones.find((op) => /^mantenimiento/.test(normal(op.origen)) && op.mecanico) || {}).mecanico || '';
+    const servTexto = serv.intervalo ? fmtNum(serv.intervalo) + (serv.unidad === 'horas' ? ' h motor' : ' km') + (serv.meses ? ' / ' + serv.meses + ' meses' : '') : '';
+
+    v.innerHTML = '<button class="boton claro" id="volverAsig" style="margin-bottom:12px">← Órdenes</button>' +
+      '<div class="tarjeta"><h2 style="margin:0">' + esc(o.No_orden_app) + ' · ' + esc(o.Modelo) + '</h2><p class="nota">' +
+      (o.Kilometraje ? esc(Number(o.Kilometraje).toLocaleString('es-MX')) + ' km · ' : '') + esc(o.Tipo_servicio || '') + '<br>' + esc(o.Falla_reportada || '') + '</p></div>' +
+      (r.operaciones.length ? '<div class="tarjeta"><h2>Operaciones de la orden</h2>' +
+        (sinPersona.length ? '<div class="unidad" style="background:var(--ambar-claro);color:var(--ambar);margin-bottom:10px">' + sinPersona.length + ' sin persona asignada · ' +
+          Math.round(sinPersona.reduce((s, x) => s + (x.horas || 0), 0) * 100) / 100 + ' h<div style="display:flex;gap:8px;margin-top:8px"><select id="selPendientes" style="font-size:15px;padding:8px">' +
+          opcionesTec('', 'Todas las pendientes a…') + '</select><button type="button" class="boton primario" style="width:auto;padding:8px 14px" id="btnPendientes">Asignar</button></div></div>' : '') +
+        r.operaciones.map((op) =>
+        '<div style="padding:8px 0;border-bottom:1px solid var(--borde)"><div>' + esc(op.operacion) + ' <span class="nota">· ' + op.horas + ' h · ' + esc(op.estatus) + '</span></div>' +
+        verDetalle(op.detalle) +
+        (normal(op.estatus) === 'terminada' ? '<div class="nota">' + esc(op.mecanico) + '</div>' :
+          '<select data-reasignar="' + esc(op.renglon) + '" style="margin-top:6px;font-size:16px;padding:8px' + (op.mecanico ? '' : ';border-color:var(--ambar)') + '">' + opcionesTec(op.mecanico, 'Sin asignar · elige quién la hace') + '</select>') + '</div>').join('') + '</div>' : '') +
+      (yaTraeServicio ? '<p class="nota" style="margin:0 4px 12px">El servicio de mantenimiento ya viene en la orden. Abajo puedes agregar trabajos extra.</p>' : '') +
+      '<div class="tarjeta"' + (yaTraeServicio ? ' hidden' : '') + '><h2>Del mantenimiento</h2>' +
+      (serv.sinKm ? '<p class="vin-mal">La orden no tiene kilometraje: elige el intervalo del servicio.</p>' : '') +
+      (serv.intervalos.length ? '<div class="opciones" style="margin-bottom:10px">' + serv.intervalos.map((k) =>
+        '<button type="button" class="opcion" data-int="' + k + '" aria-pressed="' + (k === serv.intervalo) + '">' + Number(k).toLocaleString('es-MX') + ' ' + esc(serv.unidad === 'horas' ? 'h' : 'km') + '</button>').join('') + '</div>' +
+        '<p class="nota">El servicio se asigna completo al mecánico del servicio, en 2 grupos: primero las de tiempo (prioridad) y luego las de 0 h.</p>' +
+        '<div id="opsMant">' + [true, false].map((conTiempo) => {
+          const lista = serv.operaciones.map((op, i) => [op, i]).filter((p) => (Number(p[0].horas) > 0) === conTiempo);
+          if (!lista.length) return '';
+          return '<div class="paso-titulo" style="margin-top:10px">' + (conTiempo ? '🔧 1. Con tiempo · prioridad' : '🔍 2. Sin tiempo') + ' (' + lista.length + ')</div>' +
+            lista.map((p) => '<label style="display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--borde)"><input type="checkbox" data-m="' + p[1] + '" style="width:22px;height:22px;margin-top:2px"' + (!yaTraeServicio ? ' checked' : '') + '>' +
+              '<span>' + esc(p[0].operacion) + ' <b class="nota">· ' + esc(p[0].accionTexto) + '</b><br><span class="nota">' + (p[0].noParte ? esc(p[0].noParte) + ' × ' + esc(p[0].cantidad) + ' · ' : '') + p[0].horas + ' h</span></span></label>').join('');
+        }).join('') + '</div>'
+        : '<p class="nota">' + esc(serv.aviso || 'Sin tabla de mantenimiento para este modelo.') + '</p>') + '</div>' +
+      '<div class="tarjeta"><h2>Del labor time (FAW)</h2><div style="display:flex;gap:8px"><input id="buscaLT" placeholder="Ej. embrague, frenos, turbo"><button type="button" class="boton claro" style="width:auto" id="btnLT">Buscar</button></div><div id="resLT"></div></div>' +
+      '<div class="tarjeta"><h2>Otra operación</h2><input id="opManual" placeholder="Descripción"><div class="dos" style="margin-top:8px"><input id="hManual" inputmode="decimal" placeholder="Horas"><button type="button" class="boton claro" id="btnManual">+ Agregar</button></div><div id="listaManual"></div></div>' +
+      '<div class="tarjeta"><label class="campo"><span>Mecánico del servicio (y de los extras que no tengan otra persona)</span><select id="selTec">' + opcionesTec(mecServicio) + '</select></label>' +
+      '<div id="resumenAsig" class="nota" style="margin-bottom:10px"></div>' +
+      '<p class="error" id="errAsig" hidden></p><button class="boton primario" id="btnAsignar">Asignar</button>' +
+      '<p class="nota">A cada persona le llega por Telegram solo lo suyo, con la lista de lo que incluye y el botón ▶ Iniciar.</p></div>';
+
+    const err = (t) => { $('errAsig').textContent = t; $('errAsig').hidden = !t; };
+    $('volverAsig').onclick = pantallaAsignar;
+    v.querySelectorAll('[data-int]').forEach((x) => { x.onclick = () => pantallaAsignarOrden(numero, Number(x.dataset.int)); });
+    if ($('btnPendientes')) $('btnPendientes').onclick = async () => {
+      const quien = $('selPendientes').value;
+      if (!quien) return aviso('Elige a quién asignar las pendientes.');
+      $('btnPendientes').disabled = true; $('btnPendientes').textContent = 'Asignando…';
+      let n = 0;
+      for (const op of sinPersona) {
+        try { await Api.llamar('reasignar', { orden: numero, renglon: op.renglon, mecanico: quien }); n++; } catch (e) { aviso(e.message); }
+      }
+      aviso('✅ ' + n + ' operaciones para ' + quien + ' · aviso por Telegram');
+      pantallaAsignarOrden(numero);
+    };
+    v.querySelectorAll('[data-reasignar]').forEach((s) => {
+      s.onchange = async () => {
+        if (!s.value) return;
+        s.disabled = true;
+        try { await Api.llamar('reasignar', { orden: numero, renglon: s.dataset.reasignar, mecanico: s.value }); aviso('✅ Reasignada a ' + s.value + ' · aviso por Telegram'); }
+        catch (e) { aviso(e.message); }
+        s.disabled = false;
+      };
+    });
+    const pintarExtra = () => {
+      $('listaManual').innerHTML = carrito.map((c, i) => '<div style="padding:8px 0;border-bottom:1px solid var(--borde)"><div style="display:flex;justify-content:space-between;gap:8px"><span>' + esc(c.operacion) + ' · ' + c.horas + ' h</span>' +
+        '<button type="button" class="boton-texto" style="color:var(--rojo);border-color:var(--borde)" data-quitar="' + i + '">Quitar</button></div>' + selPorOp('data-ct', i, c.mecanico) + '</div>').join('');
+      $('listaManual').querySelectorAll('[data-quitar]').forEach((q) => { q.onclick = () => { carrito.splice(+q.dataset.quitar, 1); pintarExtra(); actualizarBoton(); }; });
+      $('listaManual').querySelectorAll('[data-ct]').forEach((s) => { s.onchange = () => { carrito[+s.dataset.ct].mecanico = s.value; actualizarBoton(); }; });
+    };
+    // El servicio va completo al mecánico del servicio; cada extra va a su persona o a la misma del servicio
+    const elegidas = () => {
+      const general = $('selTec').value;
+      const servicio = [...v.querySelectorAll('[data-m]')].filter((c) => c.checked).map((c) => {
+        const op = serv.operaciones[+c.dataset.m];
+        return { operacion: op.operacion, accion: op.accion, accionTexto: op.accionTexto, noParte: op.noParte, cantidad: op.cantidad, horas: op.horas };
+      });
+      const extras = carrito.map((c) => Object.assign({}, c, { mecanico: c.mecanico || general }));
+      return { servicio: servicio, extras: extras, general: general };
+    };
+    const actualizarBoton = () => {
+      const e = elegidas();
+      const hServ = Math.round(e.servicio.reduce((s, x) => s + (Number(x.horas) || 0), 0) * 100) / 100;
+      const partes = [];
+      if (e.servicio.length) partes.push('servicio (' + e.servicio.length + ' op. · ' + hServ + ' h)');
+      if (e.extras.length) partes.push(e.extras.length + ' extra' + (e.extras.length > 1 ? 's' : ''));
+      $('btnAsignar').textContent = partes.length ? 'Asignar ' + partes.join(' + ') : 'Asignar';
+      // Resumen por persona
+      const porPersona = {};
+      if (e.servicio.length) porPersona[e.general || '⚠️ sin mecánico'] = ['servicio'];
+      e.extras.forEach((x) => { const k = x.mecanico || '⚠️ sin persona'; (porPersona[k] = porPersona[k] || []).push(x.operacion); });
+      $('resumenAsig').innerHTML = Object.keys(porPersona).map((k) => '<b>' + esc(k) + '</b>: ' + esc(porPersona[k].join(', '))).join('<br>');
+    };
+    v.querySelectorAll('[data-m]').forEach((c) => { c.onchange = () => { actualizarBoton(); err(''); }; });
+    $('selTec').onchange = () => { actualizarBoton(); err(''); };
+    $('btnManual').onclick = () => {
+      const t = $('opManual').value.trim(), h = Number(String($('hManual').value).replace(',', '.'));
+      if (!t) return err('Escribe la descripción de la operación.');
+      if (!(h > 0)) return err('Escribe las horas estándar (ej. 1.5).');
+      carrito.push({ operacion: t, horas: h, origen: 'Manual' }); $('opManual').value = ''; $('hManual').value = ''; err(''); pintarExtra(); actualizarBoton();
+    };
+    const buscarLT = async () => {
+      const q = $('buscaLT').value.trim(); if (q.length < 3) return err('Escribe al menos 3 letras para buscar.');
+      $('resLT').innerHTML = '<p class="nota">Buscando…</p>';
+      try {
+        const res = (await Api.llamar('buscarLaborTime', { texto: q })).resultados;
+        $('resLT').innerHTML = res.length ? res.map((x, i) => '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--borde)"><span>' + esc(x.descripcion) +
+          '<br><span class="nota">' + esc(x.familia) + ' · ' + esc(x.codigo) + ' · ' + x.horas + ' h</span></span><button type="button" class="boton claro" style="width:auto;padding:8px 12px" data-lt="' + i + '">+</button></div>').join('')
+          : '<p class="nota">Sin resultados.</p>';
+        $('resLT').querySelectorAll('[data-lt]').forEach((bt) => {
+          bt.onclick = () => { const x = res[+bt.dataset.lt]; carrito.push({ operacion: x.descripcion, horas: x.horas, codigo: x.codigo, origen: 'LaborTime ' + x.familia }); pintarExtra(); actualizarBoton(); aviso('Agregada: ' + x.descripcion); };
+        });
+      } catch (e) { $('resLT').innerHTML = '<p class="error">' + esc(e.message) + '</p>'; }
+    };
+    $('btnLT').onclick = buscarLT;
+    $('buscaLT').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); buscarLT(); } });
+    actualizarBoton();
+    $('btnAsignar').onclick = async () => {
+      const e = elegidas();
+      if (!e.servicio.length && !e.extras.length) return err('Marca el servicio o agrega al menos una operación.');
+      if (e.servicio.length && !e.general) return err('Elige el mecánico del servicio.');
+      const sinPersona = e.extras.filter((x) => !x.mecanico);
+      if (sinPersona.length) return err(sinPersona.length + ' extra(s) sin persona: elige el mecánico del servicio o una persona en cada extra.');
+      $('btnAsignar').disabled = true; $('btnAsignar').textContent = 'Asignando…';
+      try {
+        const res = await Api.llamar('asignar', {
+          orden: numero, operaciones: e.extras,
+          servicio: e.servicio.length ? { operaciones: e.servicio, texto: servTexto, intervalo: serv.intervalo, mecanico: e.general } : undefined
+        });
+        const personas = Array.from(new Set((e.servicio.length ? [e.general] : []).concat(e.extras.map((x) => x.mecanico))));
+        aviso('✅ ' + res.agregadas + ' operaciones para ' + personas.join(', ') + ' · aviso por Telegram');
+        pantallaAsignarOrden(numero);
+      } catch (e) { err(e.message); $('btnAsignar').disabled = false; actualizarBoton(); }
+    };
+    window.scrollTo(0, 0);
+  }
+
+  const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar };
+
+  // ---------------------------------------------------------------- arranque
+  $('btnSalir').onclick = async () => {
+    try { await Api.llamar('salir'); } catch (e) { /* aunque falle, se cierra aquí */ }
+    Api.borrarSesion(); pantallaEntrar();
+  };
+  window.addEventListener('sesion-vencida', () => { aviso('Tu sesión venció. Vuelve a entrar.'); pantallaEntrar(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && actual === 'trabajos' && Api.sesion()) pantallaTrabajos(); });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  iniciar();
+})();

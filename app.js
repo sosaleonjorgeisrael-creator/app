@@ -678,6 +678,7 @@
     if (mi !== turno) return;
     const o = r.orden;
     const puedeAsignar = JEFES.indexOf(normal(Api.sesion().usuario.rol)) >= 0;
+    const puedeBorrar = ['asesor', 'coordinador', 'gerente de servicio'].indexOf(normal(Api.sesion().usuario.rol)) >= 0;
     v.innerHTML = '<button class="boton claro" id="volver" style="margin-bottom:12px">← Órdenes</button>' +
       '<div class="tarjeta"><div style="display:flex;justify-content:space-between;gap:8px"><h2 style="margin:0">' + esc(o.No_orden_app) + ' · ' + esc(o.Modelo) + '</h2>' +
       '<span class="chip pendiente">' + esc(o.Estatus_app || 'Recibida') + '</span></div>' +
@@ -692,8 +693,33 @@
         ({ 'en proceso': 'proceso', pausada: 'pausa', terminada: 'terminada' }[normal(op.estatus)] || 'pendiente') + '">' + esc(op.estatus) + '</span></div>').join('')
         : '<p class="nota">Todavía no tiene operaciones asignadas.</p>') + '</div>' +
       '<button class="boton verde" id="pdfDetalle">📄 PDF para el cliente</button>' +
-      (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarDetalle">👷 Asignar mecánico</button>' : '');
+      (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarDetalle">👷 Asignar mecánico</button>' : '') +
+      (puedeBorrar ? '<button class="boton claro" style="margin-top:24px;color:var(--rojo);border-color:#F1B8B4" id="borrarOrden">🗑 Borrar orden (capturada con error)</button>' : '');
     $('volver').onclick = pantallaOrdenes;
+    if (puedeBorrar) $('borrarOrden').onclick = () => {
+      const empezada = r.operaciones.some((op) => normal(op.estatus) !== 'pendiente');
+      if (empezada) return aviso('No se puede borrar: ya hay trabajo registrado en ' + numero + '.');
+      abrirHoja('🗑 ¿Borrar ' + numero + '?',
+        '<p class="nota">Se borran la orden, sus operaciones e inventario. No se puede deshacer y el folio ' + esc(numero) + ' no se vuelve a usar. ' +
+        'Se avisa al jefe de taller, al coordinador y al grupo.</p>' +
+        '<label class="campo"><span>Motivo (obligatorio)</span><input id="motivoBorrar" placeholder="Ej. VIN equivocado, orden duplicada"></label>' +
+        '<p class="error" id="errBorrar" hidden></p>' +
+        '<button class="boton" style="background:var(--rojo);color:#fff" id="siBorrar">Sí, borrar ' + esc(numero) + '</button>' +
+        '<button class="boton" style="background:transparent" id="noBorrar">Cancelar</button>');
+      $('noBorrar').onclick = cerrarHoja;
+      $('siBorrar').onclick = async () => {
+        const motivo = $('motivoBorrar').value.trim();
+        if (!motivo) { $('errBorrar').textContent = 'Escribe el motivo.'; $('errBorrar').hidden = false; return; }
+        $('siBorrar').disabled = true; $('siBorrar').textContent = 'Borrando…';
+        try {
+          await Api.llamar('borrarOrden', { orden: numero, motivo: motivo });
+          cerrarHoja(); aviso('🗑 ' + numero + ' borrada'); pantallaOrdenes();
+        } catch (e) {
+          $('errBorrar').textContent = e.message; $('errBorrar').hidden = false;
+          $('siBorrar').disabled = false; $('siBorrar').textContent = 'Sí, borrar ' + numero;
+        }
+      };
+    };
     $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones }, $('pdfDetalle'));
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
   }

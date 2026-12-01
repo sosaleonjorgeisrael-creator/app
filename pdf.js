@@ -112,6 +112,21 @@ window.PDFOrden = (function () {
       if (v('Detalles_danios')) fila([['Detalles / daños de la unidad', v('Detalles_danios')]]);
     }
 
+    // Garantía (último estatus)
+    const gar = datos.garantias || [];
+    if (gar.length) {
+      const g = gar[gar.length - 1];
+      titulo('GARANTÍA');
+      fila([['Folio', g.folio, 1], ['Estatus de la garantía', g.estatus, 1.6], ['Fecha', g.fecha, 1]]);
+      if (g.vinOtro) fila([['Refacción de otro camión · VIN', g.vinOtro, 2], ['No. de motor', g.motorOtro, 1.2], ['No. de pedido', g.pedido, 1]]);
+    }
+
+    // 7. Datos para factura
+    if (v('Metodo_pago') || v('Forma_pago') || v('Uso_CFDI')) {
+      titulo('7. DATOS PARA FACTURA');
+      fila([['Método de pago', v('Metodo_pago'), 1], ['Forma de pago', v('Forma_pago'), 1.5], ['Uso de CFDI', v('Uso_CFDI'), 1.5]]);
+    }
+
     // Leyenda y firmas
     nuevaPagina(62);
     y += 2;
@@ -131,6 +146,26 @@ window.PDFOrden = (function () {
     doc.setFont('helvetica', 'normal'); doc.setFontSize(7);
     doc.text(E.AUTORIZACION || '', M, y + 36);
     if (!firma) { doc.setTextColor(180, 0, 0); doc.text('Sin firma del cliente', M + 5, y + 20); doc.setTextColor(0); }
+    y += 40;
+
+    // 8. Entrega de la unidad (con firma de conformidad)
+    if (v('Recibe_nombre')) {
+      nuevaPagina(60);
+      titulo('8. ENTREGA DE LA UNIDAD');
+      fila([['Recibe la unidad', v('Recibe_nombre'), 2], ['Fecha de entrega', v('Entrega_fecha'), 1], ['Hora', v('Entrega_hora'), 0.7]]);
+      nuevaPagina(40);
+      const fe = v('Firma_entrega');
+      if (fe.indexOf('data:image/') === 0) {
+        try { doc.addImage(fe, fe.indexOf('jpeg') > 0 ? 'JPEG' : 'PNG', M + 5, y + 1, 80, 26); } catch (e) { /* firma ilegible */ }
+      } else { doc.setFontSize(8); doc.setTextColor(180, 0, 0); doc.text('Sin firma de entrega', M + 5, y + 20); doc.setTextColor(0); }
+      doc.setDrawColor(150); doc.line(M, y + 29, M + 100, y + 29);
+      doc.setFontSize(8); doc.setFont('helvetica', 'bold');
+      doc.text('Firma de conformidad: recibí la unidad', M, y + 33);
+      doc.text('Entrega (asesor): ' + v('Asesor'), M + 120, y + 33);
+      doc.setDrawColor(150); doc.line(M + 120, y + 29, M + ANCHO, y + 29);
+      y += 38;
+    }
+
 
     // Pie de página
     const n = doc.getNumberOfPages();

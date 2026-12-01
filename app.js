@@ -265,7 +265,8 @@
       return '<button class="tarjeta orden-tarjeta" data-o="' + esc(o.orden) + '">' +
         '<div class="cabeza" style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(o.orden) + ' · ' + esc(o.modelo) + '</b>' + chip + '</div>' +
         '<div class="linea2">' + esc(o.tipo) + (o.promesa ? ' · promesa ' + esc(o.promesa) : '') + (o.asesor ? ' · ' + esc(o.asesor) : '') + '</div>' +
-        '<div class="barra-avance"><i style="width:' + (o.avance || 0) + '%"></i></div></button>';
+        '<div class="barra-avance"><i style="width:' + (o.avance || 0) + '%"></i></div>' +
+        (o.portal ? '<div class="linea2" style="color:var(--verde)">✔ Capturada en el portal ELAM</div>' : '') + '</button>';
     }).join('') : '<div class="vacio"><div class="icono">📋</div><p>No hay órdenes ' + (filtroOrdenes === 'abiertas' ? 'abiertas' : '') + '.</p></div>';
     $('listaOrdenes').querySelectorAll('[data-o]').forEach((b) => { b.onclick = () => pantallaDetalle(b.dataset.o); });
   }
@@ -624,7 +625,8 @@
   }
 
   // ---------------------------------------------------------------- firma del cliente
-  function prepararFirma(b, error) {
+  function prepararFirma(b, error, guardar) {
+    const guardarB = guardar || guardarBorrador;   // la firma de entrega no toca el borrador de la orden nueva
     const c = $('lienzo'), ctx = c.getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0B1F44';
@@ -642,17 +644,17 @@
       const x = ch.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, ch.width, ch.height); x.drawImage(c, 0, 0, ch.width, ch.height);
       let url = ch.toDataURL('image/png');
       if (url.length > 40000) url = ch.toDataURL('image/jpeg', 0.7);
-      b.firma = url; b.sinFirma = false; guardarBorrador(b);
+      b.firma = url; b.sinFirma = false; guardarB(b);
     };
     c.addEventListener('pointerup', fin); c.addEventListener('pointercancel', fin); c.addEventListener('pointerleave', fin);
     $('borrarFirma').onclick = () => {
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); trazos = 0;
-      b.firma = null; guardarBorrador(b); $('guia').hidden = false; $('guia').textContent = 'Firme aquí con el dedo';
+      b.firma = null; guardarB(b); $('guia').hidden = false; $('guia').textContent = 'Firme aquí con el dedo';
     };
-    $('sinFirma').onclick = () => {
+    if ($('sinFirma')) $('sinFirma').onclick = () => {
       abrirHoja('¿Crear la orden sin firma?', '<p class="nota">El PDF dirá "Sin firma del cliente".</p>' +
         '<button class="boton claro" id="siSinFirma">Sí, sin firma</button><button class="boton" style="background:transparent" id="noSinFirma">Que firme</button>');
-      $('siSinFirma').onclick = () => { b.sinFirma = true; b.firma = null; guardarBorrador(b); cerrarHoja(); $('borrarFirma').click(); $('guia').textContent = 'Sin firma (el cliente firmará después)'; error(''); };
+      $('siSinFirma').onclick = () => { b.sinFirma = true; b.firma = null; guardarB(b); cerrarHoja(); $('borrarFirma').click(); $('guia').textContent = 'Sin firma (el cliente firmará después)'; error(''); };
       $('noSinFirma').onclick = cerrarHoja;
     };
   }
@@ -692,6 +694,7 @@
         '<br><span class="nota">' + esc(op.mecanico || 'Sin mecánico') + ' · ' + op.horas + ' h</span>' + verDetalle(op.detalle) + '</span><span class="chip ' +
         ({ 'en proceso': 'proceso', pausada: 'pausa', terminada: 'terminada' }[normal(op.estatus)] || 'pendiente') + '">' + esc(op.estatus) + '</span></div>').join('')
         : '<p class="nota">Todavía no tiene operaciones asignadas.</p>') + '</div>' +
+      '<div id="secciones"></div>' +
       '<button class="boton verde" id="pdfDetalle">📄 PDF para el cliente</button>' +
       (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarDetalle">👷 Asignar mecánico</button>' : '') +
       (puedeBorrar ? '<button class="boton claro" style="margin-top:24px;color:var(--rojo);border-color:#F1B8B4" id="borrarOrden">🗑 Borrar orden (capturada con error)</button>' : '');
@@ -720,8 +723,232 @@
         }
       };
     };
-    $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones }, $('pdfDetalle'));
+    $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones, garantias: r.garantias }, $('pdfDetalle'));
+    pintarSecciones(numero, r, puedeBorrar);
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
+  }
+
+  // ---------------------------------------------------------------- 9b-2: seguimiento, garantía, factura, entrega y portal
+  const FORMAS_PAGO = ['01 Efectivo', '02 Cheque nominativo', '03 Transferencia electrónica', '04 Tarjeta de crédito', '28 Tarjeta de débito', '99 Por definir'];
+  const USOS_CFDI = ['G01 Adquisición de mercancías', 'G03 Gastos en general', 'S01 Sin efectos fiscales'];
+  // Campos del portal ELAM en el mismo orden del formato de recepción
+  const CAMPOS_PORTAL = [
+    ['1. Cliente', [['Razón social', 'Razon_social'], ['RFC', 'RFC'], ['Teléfono / celular', 'Telefono'], ['Correo', 'Correo'], ['Nombre de quien deja la unidad', 'Nombre_quien_deja']]],
+    ['2. Vehículo', [['VIN', 'VIN'], ['Modelo', 'Modelo'], ['Año modelo', 'Anio_modelo'], ['No. de motor', 'No_motor'], ['Placas', 'Placas'], ['Kilometraje', 'Kilometraje'],
+      ['Color', 'Color'], ['Tipo de carrocería', 'Tipo_carroceria'], ['Fecha de venta', 'Fecha_venta'], ['Nivel de combustible', 'Nivel_combustible'], ['Nivel de urea %', 'Nivel_urea_pct']]],
+    ['3. Servicio', [['Tipo de servicio', 'Tipo_servicio'], ['Falla reportada', 'Falla_reportada'], ['Reparación a realizar', 'Reparacion_a_realizar'],
+      ['Grupo mecánico / sistema', 'Grupo_sistema'], ['Mecánicos asignados', 'Mecanicos_asignados'], ['Asesor', 'Asesor']]],
+    ['4. Fechas y estatus', [['Fecha de ingreso', 'Ingreso_fecha'], ['Hora de ingreso', 'Ingreso_hora'], ['Fecha promesa', 'Promesa_fecha'], ['Hora promesa', 'Promesa_hora'],
+      ['Fecha de salida', 'Salida_fecha'], ['Hora de salida', 'Salida_hora'], ['Pendiente por', 'Pendiente_por']]],
+    ['5. Inventario', [['Detalles / daños', 'Detalles_danios']]],
+    ['7. Datos para factura', [['Método de pago', 'Metodo_pago'], ['Forma de pago', 'Forma_pago'], ['Uso de CFDI', 'Uso_CFDI']]],
+    ['8. Entrega', [['Recibe', 'Recibe_nombre'], ['Fecha de entrega', 'Entrega_fecha'], ['Hora de entrega', 'Entrega_hora']]]
+  ];
+
+  async function copiar(texto, boton) {
+    try { await navigator.clipboard.writeText(texto); } catch (e) {
+      const t = document.createElement('textarea'); t.value = texto; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
+    }
+    if (boton) { const a = boton.textContent; boton.textContent = '✔ Copiado'; setTimeout(() => { boton.textContent = a; }, 1200); }
+  }
+  const opcionesSelect = (lista, actual, vacio) => (vacio !== undefined ? '<option value="">' + esc(vacio) + '</option>' : '') +
+    lista.map((x) => '<option' + (normal(x) === normal(actual) ? ' selected' : '') + '>' + esc(x) + '</option>').join('');
+  const caja = (id, titulo, abierta, cuerpo) => '<details class="tarjeta seccion" id="' + id + '"' + (abierta ? ' open' : '') + '><summary><h2 style="display:inline">' + titulo + '</h2></summary>' + cuerpo + '</details>';
+  const campoLectura = (et, val) => '<p style="margin:6px 0"><span class="nota">' + esc(et) + ':</span> ' + (val ? esc(val) : '—') + '</p>';
+
+  async function pintarSecciones(numero, r, editar) {
+    const o = r.orden, cont = $('secciones');
+    try { await datosBase(); } catch (e) { /* sin listas: se usan las de respaldo */ }
+    if (!cont || !document.body.contains(cont)) return;   // ya cambiaron de pantalla
+    const entregada = normal(o.Estatus_app) === 'entregada';
+    const gars = r.garantias || [];
+    const ultG = gars[gars.length - 1] || {};
+    const esGarantia = /garant/.test(normal((o.Tipos_servicio_app || '') + ' ' + (o.Tipo_servicio || '') + ' ' + (o.Estatus_app || ''))) || gars.length > 0;
+    const mapa = {};
+    ((cacheDatos.listas || {}).EstatusOrden || []).forEach((x) => { mapa[normal(x.valor)] = x.portal; });
+    const pendienteDe = (est) => { const p = mapa[normal(est)] || ''; return /^abierto/i.test(p) ? '' : p; };
+    const estatusL = (valores('EstatusOrden').length ? valores('EstatusOrden') : ['Recibida', 'En diagnóstico', 'Esperando refacción', 'En reparación', 'En proceso de garantía', 'Terminada'])
+      .filter((x) => normal(x) !== 'entregada');
+    const pendL = valores('PendientePor').length ? valores('PendientePor') : ['Diagnóstico', 'Refacciones', 'Reporte de garantía', 'Autorización de garantía', 'Finalizado'];
+    const garL = valores('EstatusGarantia').length ? valores('EstatusGarantia') : ['En proceso', 'Asignación de folio', 'Enviada', 'Aceptada', 'Rechazada', 'En espera de refacción', 'Refacción de otro camión'];
+    const usoOtro = o.Uso_CFDI && !USOS_CFDI.some((u) => normal(u) === normal(o.Uso_CFDI));
+    let html = '';
+
+    // 📌 1. Seguimiento
+    html += caja('secSeg', '📌 Seguimiento', !entregada, editar && !entregada ?
+      '<label class="campo"><span>Estatus de la orden</span><select id="sgEst">' + opcionesSelect(estatusL, o.Estatus_app || 'Recibida') + '</select></label>' +
+      '<label class="campo"><span>Pendiente por (portal) · se llena solo con el estatus</span><select id="sgPend">' + opcionesSelect(pendL, o.Pendiente_por, '—') + '</select></label>' +
+      '<label class="campo"><span>Reparación a realizar (diagnóstico)</span><textarea id="sgRep" rows="3">' + esc(o.Reparacion_a_realizar || '') + '</textarea></label>' +
+      '<label class="campo"><span>Nota de avance</span><textarea id="sgNota" rows="2" placeholder="Ej. Se pidió la refacción, llega el jueves">' + esc(o.Nota_avance || '') + '</textarea></label>' +
+      '<p class="error" id="sgErr" hidden></p><button class="boton primario" id="sgGuardar">Guardar seguimiento</button>'
+      : campoLectura('Estatus', o.Estatus_app || 'Recibida') + campoLectura('Pendiente por', o.Pendiente_por) +
+        campoLectura('Reparación a realizar', o.Reparacion_a_realizar) + campoLectura('Nota de avance', o.Nota_avance));
+
+    // 🛡 2. Garantía
+    const historial = gars.length ? '<div class="paso-titulo" style="margin-top:10px">Historial</div>' + gars.slice().reverse().map((g) =>
+      '<p style="margin:4px 0;font-size:14px"><b>' + esc(g.estatus) + '</b> · ' + esc(g.fecha) + (g.folio ? ' · folio ' + esc(g.folio) : '') +
+      (g.vinOtro ? '<br><span class="nota">Otro camión: VIN ' + esc(g.vinOtro) + ' · motor ' + esc(g.motorOtro) + ' · pedido ' + esc(g.pedido) + '</span>' : '') +
+      (g.notas ? '<br><span class="nota">' + esc(g.notas) + '</span>' : '') + '</p>').join('') : '';
+    if (esGarantia || editar) {
+      html += caja('secGar', '🛡 Garantía' + (ultG.estatus ? ' · ' + esc(ultG.estatus) : ''), esGarantia && !entregada, (editar && !entregada ?
+        (esGarantia ? '' : '<p class="nota">Esta orden no está marcada como garantía. Llénalo solo si lleva garantía.</p>') +
+        '<label class="campo"><span>Folio de garantía</span><input id="gaFolio" value="' + esc(ultG.folio || '') + '" placeholder="Si aún no hay folio, déjalo vacío"></label>' +
+        '<label class="campo"><span>Estatus de la garantía</span><select id="gaEst">' + opcionesSelect(garL, '', 'Elige…') + '</select></label>' +
+        '<div id="gaOtro" hidden><p class="nota">Datos del camión del que se tomó la refacción:</p>' +
+        '<label class="campo"><span>VIN del otro camión</span><input id="gaVin" maxlength="17" style="text-transform:uppercase"></label>' +
+        '<label class="campo"><span>No. de motor</span><input id="gaMotor"></label>' +
+        '<label class="campo"><span>No. de pedido</span><input id="gaPedido"></label></div>' +
+        '<label class="campo"><span>Notas</span><input id="gaNotas"></label>' +
+        '<p class="error" id="gaErr" hidden></p><button class="boton primario" id="gaGuardar">Guardar estatus de garantía</button>' : '') +
+        (historial || (editar ? '' : '<p class="nota">Sin movimientos de garantía.</p>')));
+    }
+
+    // 💳 3. Datos para factura
+    html += caja('secFac', '💳 Datos para factura', false, campoLectura('Razón social', o.Razon_social) + campoLectura('RFC', o.RFC) +
+      campoLectura('Régimen fiscal', o.Regimen_fiscal) + campoLectura('C.P. fiscal', o.CP_fiscal) +
+      (editar ?
+        '<label class="campo"><span>Método de pago</span><select id="faMet">' + opcionesSelect(['PUE Pago en una sola exhibición', 'PPD Pago en parcialidades o diferido'], o.Metodo_pago, 'Elige…') + '</select></label>' +
+        '<label class="campo" id="faFormaCaja"><span>Forma de pago</span><select id="faForma">' + opcionesSelect(FORMAS_PAGO, o.Forma_pago, 'Elige…') + '</select></label>' +
+        '<label class="campo"><span>Uso de CFDI</span><select id="faUso">' + opcionesSelect(USOS_CFDI.concat(['Otro']), usoOtro ? 'Otro' : o.Uso_CFDI, 'Elige…') + '</select></label>' +
+        '<label class="campo" id="faUsoOtroCaja"' + (usoOtro ? '' : ' hidden') + '><span>Otro uso de CFDI (clave y nombre)</span><input id="faUsoOtro" value="' + esc(usoOtro ? o.Uso_CFDI : '') + '"></label>' +
+        '<p class="error" id="faErr" hidden></p><button class="boton primario" id="faGuardar">Guardar datos para factura</button>'
+        : campoLectura('Método de pago', o.Metodo_pago) + campoLectura('Forma de pago', o.Forma_pago) + campoLectura('Uso de CFDI', o.Uso_CFDI)));
+
+    // 🚚 4. Entrega
+    html += caja('secEnt', '🚚 Entrega' + (entregada ? ' · ✔ entregada' : ''), entregada || normal(o.Estatus_app) === 'terminada', entregada ?
+      campoLectura('Recibió', o.Recibe_nombre) + campoLectura('Fecha y hora', (o.Entrega_fecha || '') + ' ' + (o.Entrega_hora || '')) +
+        (String(o.Firma_entrega || '').indexOf('data:image/') === 0 ? '<img alt="Firma de entrega" src="' + esc(o.Firma_entrega) + '" style="max-width:100%;border:1px solid var(--borde);border-radius:10px;background:#fff">' : '<p class="nota">Sin firma de entrega.</p>')
+      : editar ?
+        '<label class="campo"><span>Nombre de quien recibe la unidad</span><input id="enRecibe" value="' + esc(o.Nombre_quien_deja || '') + '"></label>' +
+        '<p class="nota">La fecha y hora se ponen solas al entregar. Firma de conformidad:</p>' +
+        '<div class="firma-caja"><canvas id="lienzo" width="600" height="220"></canvas><span class="firma-guia" id="guia">Firme aquí con el dedo</span></div>' +
+        '<div class="fila-botones" style="margin-top:8px"><button type="button" class="boton claro" id="borrarFirma">Borrar firma</button></div>' +
+        '<p class="error" id="enErr" hidden></p><button class="boton verde" style="margin-top:10px" id="enEntregar">🚚 Entregar unidad</button>'
+        : '<p class="nota">Todavía no se entrega.</p>');
+
+    // 📄 5. Vista para el portal ELAM
+    if (editar) {
+      const mecs = [...new Set(r.operaciones.map((op) => op.mecanico).filter(Boolean))].join(', ');
+      const valor = (k) => {
+        if (k === 'Mecanicos_asignados') return o[k] || mecs;
+        if (k === 'Kilometraje' && o[k]) return String(Number(o[k]) || o[k]);
+        return o[k] === undefined || o[k] === null ? '' : String(o[k]);
+      };
+      const todo = [];
+      let lista = '';
+      CAMPOS_PORTAL.forEach((sec) => {
+        lista += '<div class="paso-titulo" style="margin-top:12px">' + esc(sec[0]) + '</div>';
+        todo.push('— ' + sec[0] + ' —');
+        sec[1].forEach((c) => {
+          const val = valor(c[1]);
+          todo.push(c[0] + ': ' + val);
+          lista += '<div class="portal-fila"><span><span class="nota">' + esc(c[0]) + '</span><br>' + (val ? esc(val) : '<span class="nota">—</span>') + '</span>' +
+            (val ? '<button class="boton claro mini" data-copiar="' + esc(val) + '">Copiar</button>' : '') + '</div>';
+        });
+      });
+      if (r.operaciones.length) {
+        lista += '<div class="paso-titulo" style="margin-top:12px">6. Operaciones</div>';
+        todo.push('— 6. Operaciones —');
+        r.operaciones.forEach((op, i) => {
+          const t = (i + 1) + '. ' + op.operacion + (op.noParte ? ' · ' + op.noParte : '') + (op.cantidad ? ' · cant. ' + op.cantidad : '') + ' · ' + (op.horas || 0) + ' h';
+          todo.push(t);
+          lista += '<div class="portal-fila"><span>' + esc(t) + '</span><button class="boton claro mini" data-copiar="' + esc(op.operacion) + '">Copiar</button></div>';
+        });
+      }
+      html += caja('secPortal', '📄 Para el portal ELAM' + (o.No_orden_portal ? ' · ✔ ' + esc(o.No_orden_portal) : ''), false,
+        '<p class="nota">Copia cada dato y pégalo en el portal, en el mismo orden.</p>' +
+        '<button class="boton primario" id="poTodo" data-todo="' + esc(todo.join('\n')) + '">📋 Copiar todo</button>' + lista +
+        '<div class="paso-titulo" style="margin-top:16px">Ya la capturé en el portal</div>' +
+        '<label class="campo"><span>No. de orden en el portal ELAM</span><input id="poNum" inputmode="numeric" value="' + esc(o.No_orden_portal || '') + '"></label>' +
+        '<p class="error" id="poErr" hidden></p><button class="boton verde" id="poGuardar">✔ Marcar como capturada en el portal</button>');
+    }
+    cont.innerHTML = html;
+    conectarSecciones(numero, r, editar, pendienteDe);
+  }
+
+  function conectarSecciones(numero, r, editar, pendienteDe) {
+    const o = r.orden;
+    const err = (id, t) => { const e = $(id); if (e) { e.textContent = t || ''; e.hidden = !t; } };
+    const enviar = async (boton, idErr, fn) => {
+      const antes = boton.textContent; boton.disabled = true; boton.textContent = 'Guardando…'; err(idErr, '');
+      try { await fn(); } catch (e) { err(idErr, e.message); boton.disabled = false; boton.textContent = antes; }
+    };
+    const recargar = (msg) => { aviso(msg); pantallaDetalle(numero); };
+    document.querySelectorAll('[data-copiar]').forEach((b) => { b.onclick = () => copiar(b.dataset.copiar, b); });
+    if ($('poTodo')) $('poTodo').onclick = () => copiar($('poTodo').dataset.todo, $('poTodo'));
+    if (!editar) return;
+
+    if ($('sgEst')) {
+      $('sgEst').onchange = () => { const p = pendienteDe($('sgEst').value); if (p) $('sgPend').value = p; };
+      $('sgGuardar').onclick = () => enviar($('sgGuardar'), 'sgErr', async () => {
+        const datos = { Estatus_app: $('sgEst').value, Reparacion_a_realizar: $('sgRep').value.trim(), Nota_avance: $('sgNota').value.trim() };
+        if ($('sgPend').value) datos.Pendiente_por = $('sgPend').value;
+        await Api.llamar('actualizarOrden', { orden: numero, datos: datos });
+        recargar('📌 Seguimiento guardado');
+      });
+    }
+
+    if ($('gaEst')) {
+      $('gaEst').onchange = () => { $('gaOtro').hidden = !/otro camion/.test(normal($('gaEst').value)); };
+      $('gaGuardar').onclick = () => enviar($('gaGuardar'), 'gaErr', async () => {
+        if (!$('gaEst').value) throw new Error('Elige el estatus de la garantía.');
+        const otro = !$('gaOtro').hidden;
+        const vin = $('gaVin').value.toUpperCase().replace(/\s/g, '');
+        if (otro && (!vin || !$('gaMotor').value.trim() || !$('gaPedido').value.trim())) throw new Error('Captura VIN, número de motor y número de pedido del otro camión.');
+        if (otro && !vinValido(vin)) throw new Error('El VIN del otro camión no es válido (17 caracteres, sin I, O ni Q).');
+        await Api.llamar('guardarGarantia', { orden: numero, folio: $('gaFolio').value.trim(), estatus: $('gaEst').value,
+          vinOtro: otro ? vin : '', motorOtro: otro ? $('gaMotor').value.trim() : '', pedido: otro ? $('gaPedido').value.trim() : '', notas: $('gaNotas').value.trim() });
+        recargar('🛡 Garantía guardada');
+      });
+    }
+
+    if ($('faMet')) {
+      const formaSegunMetodo = () => {
+        const ppd = /^ppd/i.test($('faMet').value);
+        if (ppd) $('faForma').value = '99 Por definir';
+        $('faForma').disabled = ppd;
+      };
+      $('faMet').onchange = formaSegunMetodo; formaSegunMetodo();
+      $('faUso').onchange = () => { $('faUsoOtroCaja').hidden = $('faUso').value !== 'Otro'; };
+      $('faGuardar').onclick = () => enviar($('faGuardar'), 'faErr', async () => {
+        const uso = $('faUso').value === 'Otro' ? $('faUsoOtro').value.trim() : $('faUso').value;
+        if (!$('faMet').value || !$('faForma').value || !uso) throw new Error('Completa método, forma de pago y uso de CFDI.');
+        await Api.llamar('actualizarOrden', { orden: numero, datos: { Metodo_pago: $('faMet').value, Forma_pago: $('faForma').value, Uso_CFDI: uso } });
+        recargar('💳 Datos para factura guardados');
+      });
+    }
+
+    if ($('enEntregar')) {
+      const firma = { firma: null };
+      prepararFirma(firma, (t) => err('enErr', t), () => {});
+      const entregar = async (forzar) => {
+        const recibe = $('enRecibe').value.trim();
+        if (!recibe) throw new Error('Escribe el nombre de quien recibe la unidad.');
+        if (!firma.firma) throw new Error('Falta la firma de conformidad de quien recibe.');
+        const res = await Api.llamar('entregarOrden', { orden: numero, recibe: recibe, firma: firma.firma, forzar: !!forzar });
+        if (res.confirmar) {
+          $('enEntregar').disabled = false; $('enEntregar').textContent = '🚚 Entregar unidad';
+          abrirHoja('⚠️ Hay operaciones sin terminar',
+            '<p class="nota">' + res.pendientes.map(esc).join('<br>') + '</p><p class="nota">¿Entregar la unidad de todos modos? Se avisará que salió con trabajo pendiente.</p>' +
+            '<button class="boton" style="background:var(--ambar);color:#fff" id="enForzar">Sí, entregar así</button>' +
+            '<button class="boton" style="background:transparent" id="enCancelar">Cancelar</button>');
+          $('enCancelar').onclick = cerrarHoja;
+          $('enForzar').onclick = () => { cerrarHoja(); enviar($('enEntregar'), 'enErr', () => entregar(true)); };
+          return;
+        }
+        recargar('🚚 ' + numero + ' entregada');
+      };
+      $('enEntregar').onclick = () => enviar($('enEntregar'), 'enErr', () => entregar(false));
+    }
+
+    if ($('poGuardar')) {
+      $('poGuardar').onclick = () => enviar($('poGuardar'), 'poErr', async () => {
+        const n = $('poNum').value.trim();
+        if (!n) throw new Error('Escribe el número de orden que te dio el portal.');
+        await Api.llamar('actualizarOrden', { orden: numero, datos: { No_orden_portal: n, Capturado_en_portal: 'ahora' } });
+        recargar('✔ Marcada como capturada en el portal');
+      });
+    }
   }
 
   // ---------------------------------------------------------------- 9c: asignar (jefe de taller)

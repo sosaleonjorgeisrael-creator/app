@@ -927,7 +927,22 @@
     refa.forEach((x) => { cuenta[x.estatus] = (cuenta[x.estatus] || 0) + 1; });
     const titulo = '📦 Refacciones' + (refa.length ? ' · ' + refa.length + (porPedir ? ' · ' + porPedir + ' por pedir' : '') : '');
     let h = '';
-    if (o.Cotizacion_info || o.Cotizacion_total) h += '<div class="unidad" style="margin-bottom:10px">📎 Cotización ' + esc(o.Cotizacion_info || '') + (o.Cotizacion_total ? ' · total ' + pesos(o.Cotizacion_total) : '') + '</div>';
+    // Cada cotización cargada (agrupada por su carga), con botón para borrarla si se cargó por error
+    const cargas = {};
+    lista.filter((x) => normal(x.origen) === 'cotizacion' && x.carga).forEach((x) => {
+      const c = cargas[x.carga] = cargas[x.carga] || { carga: x.carga, folio: x.folio, fecha: x.fechaCot, n: 0, total: 0, pedidas: 0, instaladas: 0 };
+      c.n++; c.total += x.total;
+      if (normal(x.estatus) === 'pedida') c.pedidas++;
+      if (normal(x.estatus) === 'instalada') c.instaladas++;
+    });
+    const listaCargas = Object.values(cargas);
+    if (listaCargas.length) {
+      h += listaCargas.map((c) => '<div class="unidad" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>📎 Cotización' +
+        (c.fecha ? ' ' + esc(c.fecha) : '') + (c.folio ? ' · folio ' + esc(c.folio) : '') + ' · ' + c.n + ' renglones · ' + pesos(c.total) + '</span>' +
+        (editar ? '<button type="button" class="boton-texto" style="color:var(--rojo);flex:none" data-borrarcot="' + esc(c.carga) + '" data-n="' + c.n + '" data-pedidas="' + c.pedidas + '" data-instaladas="' + c.instaladas + '">🗑 Borrar</button>' : '') + '</div>').join('');
+    } else if (o.Cotizacion_info || o.Cotizacion_total) {
+      h += '<div class="unidad" style="margin-bottom:10px">📎 Cotización ' + esc(o.Cotizacion_info || '') + (o.Cotizacion_total ? ' · total ' + pesos(o.Cotizacion_total) : '') + '</div>';
+    }
     if (refa.length) {
       h += '<p class="nota" style="margin:0 0 6px">' + Object.keys(cuenta).map((k) => esc(k) + ': ' + cuenta[k]).join(' · ') + ' · refacciones ' + pesos(totRef) + ' sin IVA</p>';
       h += refa.map((x) => '<div class="ref-fila"><div><b>' + esc(x.noParte || '—') + '</b> · ' + esc(x.descripcion) +
@@ -966,6 +981,26 @@
         '<button class="boton" style="background:var(--rojo);color:#fff" id="siQuitar">Sí, quitar</button><button class="boton" style="background:transparent" id="noQuitar">Cancelar</button>');
       $('noQuitar').onclick = cerrarHoja;
       $('siQuitar').onclick = () => { cerrarHoja(); cambiar({ id: b.dataset.refquitar, quitar: true }, 'Renglón quitado'); };
+    }; });
+    // Borrar una cotización completa (cargada por error)
+    document.querySelectorAll('[data-borrarcot]').forEach((b) => { b.onclick = () => {
+      const n = b.dataset.n, ped = Number(b.dataset.pedidas), inst = Number(b.dataset.instaladas);
+      if (inst) return err('No se puede borrar: ' + inst + ' refacción(es) de esta cotización ya están Instaladas (salieron del almacén). Cámbialas a otro estatus primero.');
+      abrirHoja('🗑 ¿Borrar esta cotización?',
+        '<p class="nota">Se quitan sus ' + n + ' renglones (refacciones y mano de obra). Las refacciones capturadas a mano no se tocan. Después puedes cargar la cotización correcta.</p>' +
+        (ped ? '<p class="vin-mal">⚠️ ' + ped + ' refacción(es) de esta cotización ya están Pedidas. Avisa al almacén o proveedor si el pedido también estaba mal.</p>' : '') +
+        '<label class="campo"><span>Motivo (opcional)</span><input id="motivoCot" placeholder="Ej. era de otro camión, precios equivocados"></label>' +
+        '<p class="error" id="errCot" hidden></p>' +
+        '<button class="boton" style="background:var(--rojo);color:#fff" id="siBorrarCot">Sí, borrar la cotización</button>' +
+        '<button class="boton" style="background:transparent" id="noBorrarCot">Cancelar</button>');
+      $('noBorrarCot').onclick = cerrarHoja;
+      $('siBorrarCot').onclick = async () => {
+        $('siBorrarCot').disabled = true; $('siBorrarCot').textContent = 'Borrando…';
+        try {
+          const res = await Api.llamar('borrarCotizacion', { orden: numero, carga: b.dataset.borrarcot, motivo: $('motivoCot').value.trim() });
+          cerrarHoja(); recargar('🗑 Cotización borrada (' + res.borrados + ' renglones)');
+        } catch (x) { $('errCot').textContent = x.message; $('errCot').hidden = false; $('siBorrarCot').disabled = false; $('siBorrarCot').textContent = 'Sí, borrar la cotización'; }
+      };
     }; });
     if ($('refPedir')) $('refPedir').onclick = () => {
       const n = $('refPedido').value.trim();

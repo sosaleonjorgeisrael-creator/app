@@ -97,6 +97,7 @@
 
   function abrir(id) {
     limpiarIntervalos(); cerrarHoja();
+    if (id !== 'tablero') { document.body.classList.remove('ancho'); if (document.body.classList.contains('modo-tv')) salirModoTV(); }
     actual = id;
     $('pestanas').querySelectorAll('button').forEach((b) => b.setAttribute('aria-current', b.dataset.id === id ? 'page' : 'false'));
     (PANTALLAS[id] || pantallaProximamente)(id);
@@ -1745,7 +1746,77 @@
     } catch (e) { aviso(e.message); }
   }
 
-  const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar, almacen: pantallaAlmacen };
+  // ---------------------------------------------------------------- 9d: tablero del taller (teléfono y TV)
+  let candado = null;   // mantiene la pantalla encendida en modo TV
+  async function mantenerEncendida(si) {
+    try {
+      if (si && 'wakeLock' in navigator && !candado) { candado = await navigator.wakeLock.request('screen'); candado.addEventListener('release', () => { candado = null; }); }
+      if (!si && candado) { await candado.release(); candado = null; }
+    } catch (e) { /* el navegador no lo permite: no pasa nada */ }
+  }
+  function salirModoTV() {
+    document.body.classList.remove('modo-tv');
+    mantenerEncendida(false);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('modo-tv')) mantenerEncendida(true); });
+
+  async function pantallaTablero(soloRefrescar) {
+    const v = $('vista');
+    document.body.classList.add('ancho');
+    if (!soloRefrescar) {
+      v.innerHTML = '<div class="cargando">Cargando tablero…</div>';
+      clearInterval(refresco);
+      refresco = setInterval(() => { if (actual === 'tablero') pantallaTablero(true); }, 60000);   // se actualiza solo cada minuto
+    }
+    let r, tecs = [];
+    try { [r, tecs] = await Promise.all([Api.llamar('tablero'), tecnicos().catch(() => [])]); }
+    catch (e) { if (actual === 'tablero' && !soloRefrescar) v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (actual !== 'tablero') return;
+    const ordenes = (r.ordenes || []).slice().sort((a, b) => (b.vencida - a.vencida) || String(a.promesa || '9').localeCompare(String(b.promesa || '9')));
+    const trabajando = r.trabajando || [], comprar = r.comprar || [];
+    const ocupados = trabajando.map((t) => normal(t.mecanico));
+    const libres = tecs.filter((u) => /mecanico/.test(normal(u.rol)) && ocupados.indexOf(normal(u.nombre)) < 0);
+    const vencidas = ordenes.filter((o) => o.vencida).length;
+    const enTV = document.body.classList.contains('modo-tv');
+    const cifra = (n, t, clase) => '<div class="tb-cifra ' + (clase || '') + '"><b>' + n + '</b><span>' + t + '</span></div>';
+    v.innerHTML = '<div class="tb-cabeza"><div><h2 style="margin:0">📺 Tablero del taller</h2><span class="nota">Actualizado ' + esc(r.hora || '') + ' · se actualiza solo cada minuto</span></div>' +
+        '<div class="tb-reloj" id="tbReloj"></div></div>' +
+      '<div class="tb-cifras">' + cifra(ordenes.length, 'órdenes abiertas') + cifra(trabajando.length, 'trabajando ahora', 'verde') +
+        cifra(vencidas, 'promesas vencidas', vencidas ? 'rojo' : '') + cifra(comprar.filter((c) => c.semaforo === 'rojo').length, 'por comprar ya', comprar.some((c) => c.semaforo === 'rojo') ? 'rojo' : '') + '</div>' +
+      '<div class="tb-columnas">' +
+        '<section class="tarjeta"><h2>👷 Trabajando ahora</h2>' + (trabajando.length ? trabajando.map((t) =>
+          '<div class="tb-fila"><div><b>' + esc(t.mecanico) + '</b><br><span class="nota">' + esc(t.orden) + ' · ' + esc(t.operacion) + '</span></div>' +
+          '<span class="chip ' + (normal(t.estatus) === 'pausada' ? 'pausa">⏸ Pausa' : 'proceso">▶ Trabajando') + '</span></div>').join('') : '<p class="nota">Nadie tiene una operación iniciada.</p>') +
+          (libres.length ? '<div class="paso-titulo" style="margin-top:12px">Sin operación iniciada</div><p style="margin:4px 0">' + libres.map((u) => esc(u.nombre)).join(' · ') + '</p>' : '') + '</section>' +
+        '<section class="tarjeta"><h2>📋 Órdenes abiertas</h2>' + (ordenes.length ? ordenes.map((o) =>
+          '<div class="tb-orden' + (o.vencida ? ' vencida' : '') + '"><div class="tb-fila" style="border:0;padding:0"><b>' + esc(o.orden) + ' · ' + esc(o.modelo || '') + '</b>' +
+            (o.vencida ? '<span class="chip vencida">⚠️ Vencida</span>' : '<span class="chip pendiente">' + esc(o.estatus || 'Recibida') + '</span>') + '</div>' +
+          '<div class="nota">' + esc(o.tipo || '') + (o.pendientePor ? ' · pendiente por ' + esc(o.pendientePor) : '') + (o.promesa ? ' · promesa ' + esc(o.promesa) : '') + '</div>' +
+          '<div class="barra-avance"><i style="width:' + (o.avance || 0) + '%"></i></div><div class="nota">Avance ' + (o.avance || 0) + ' %' +
+            ((o.operaciones || []).length ? ' · ' + o.operaciones.filter((x) => normal(x.estatus) === 'terminada').length + ' de ' + o.operaciones.length + ' operaciones' : ' · sin operaciones') + '</div></div>').join('')
+          : '<p class="nota">No hay órdenes abiertas.</p>') + '</section>' +
+        '<section class="tarjeta"><h2>🛒 Comprar pronto</h2>' + (comprar.length ? comprar.map((c) =>
+          '<div class="tb-fila"><div><b>' + PUNTO[c.semaforo] + ' ' + esc(c.descripcion) + '</b><br><span class="nota">' + esc(c.clave) + ' · quedan ' + fmtCant(c.existencia) + ' ' + esc(c.unidad || '') +
+          (c.alcanzaDias != null ? ' · alcanza ~' + c.alcanzaDias + ' días' : '') + (c.bajoMinimo ? ' · bajo el mínimo' : '') + '</span></div>' +
+          (c.fechaCompra ? '<span class="nota" style="white-space:nowrap">antes del<br><b>' + esc(c.fechaCompra) + '</b></span>' : '') + '</div>').join('')
+          : '<p class="nota">Todo el almacén alcanza. 🟢</p>') + '</section>' +
+      '</div>' +
+      (enTV ? '<button class="boton claro tb-salir" id="tbSalir">Salir de pantalla completa</button>'
+        : '<button class="boton primario" style="margin-top:12px" id="tbTV">📺 Pantalla completa para la TV</button>' +
+          '<p class="nota">En la TV o tablet: abre la app, entra con un usuario de oficina, ve a Tablero y toca este botón. La pantalla se queda encendida y se actualiza sola.</p>');
+    const reloj = () => { const e = $('tbReloj'); if (e) e.textContent = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }); };
+    reloj(); clearInterval(relojes); relojes = setInterval(reloj, 15000);
+    if ($('tbTV')) $('tbTV').onclick = () => {
+      document.body.classList.add('modo-tv');
+      if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+      mantenerEncendida(true);
+      pantallaTablero(true);
+    };
+    if ($('tbSalir')) $('tbSalir').onclick = () => { salirModoTV(); pantallaTablero(true); };
+  }
+
+  const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar, almacen: pantallaAlmacen, tablero: () => pantallaTablero(false) };
 
   // ---------------------------------------------------------------- arranque
   $('btnSalir').onclick = async () => {

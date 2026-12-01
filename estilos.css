@@ -149,3 +149,37 @@ select:disabled { background: #F1F3F6; color: var(--texto-2); }
 .alm-rojo { border-left: 5px solid var(--rojo); }
 .alm-amarillo { border-left: 5px solid var(--ambar); }
 .alm-verde { border-left: 5px solid var(--verde); }
+
+/* 9d: tablero (teléfono, tablet y TV) */
+body.ancho main { max-width: 1500px; }
+.tb-cabeza { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.tb-reloj { font-size: 34px; font-weight: 700; color: var(--azul); }
+.tb-cifras { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
+.tb-cifra { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: var(--radio); padding: 12px; text-align: center; }
+.tb-cifra b { display: block; font-size: 30px; line-height: 1.1; }
+.tb-cifra span { font-size: 13px; color: var(--texto-2); }
+.tb-cifra.verde b { color: var(--verde); }
+.tb-cifra.rojo { background: var(--rojo-claro); border-color: #F1B8B4; }
+.tb-cifra.rojo b { color: var(--rojo); }
+.tb-columnas { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
+.tb-columnas .tarjeta { margin: 0; }
+.tb-columnas h2 { margin-top: 0; }
+.tb-fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--borde); }
+.tb-orden { padding: 10px 0; border-bottom: 1px solid var(--borde); }
+.tb-orden.vencida { background: var(--rojo-claro); border-radius: 10px; padding: 10px; margin: 4px 0; border: 0; }
+@media (min-width: 900px) {
+  .tb-cifras { grid-template-columns: repeat(4, 1fr); }
+  .tb-columnas { grid-template-columns: 1fr 1.4fr 1fr; }
+}
+/* Modo TV: sin barra ni pestañas, letra más grande */
+body.modo-tv { padding-bottom: 0; }
+body.modo-tv .barra, body.modo-tv .pestanas { display: none !important; }
+body.modo-tv main { max-width: none; padding: 20px 28px; font-size: 20px; }
+body.modo-tv .nota { font-size: 17px; }
+body.modo-tv .tb-cifra b { font-size: 46px; }
+body.modo-tv .tb-reloj { font-size: 52px; }
+body.modo-tv .tb-columnas h2 { font-size: 26px; }
+.tb-salir { position: fixed; right: 14px; bottom: 14px; width: auto; opacity: .35; font-size: 14px; padding: 8px 12px; }
+.tb-salir:hover, .tb-salir:focus { opacity: 1; }
+body.modo-tv .tb-cabeza h2 { font-size: 32px; }
+body.modo-tv .tb-orden b, body.modo-tv .tb-fila b { font-size: 22px; }

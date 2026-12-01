@@ -1,5 +1,5 @@
 // Service worker: guarda las pantallas para que la app abra rápido. Los datos siempre vienen del sistema (no se guardan).
-const VERSION = 'taller-1.2-almacen';
+const VERSION = 'taller-1.3-tablero';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'config.js', 'api.js', 'csf.js', 'pdf.js', 'cotizacion.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

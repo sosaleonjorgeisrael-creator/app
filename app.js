@@ -126,6 +126,7 @@
     } else {
       v.innerHTML = r.trabajos.map((t, k) => tarjetaTrabajo(t, k)).join('') + botonActualizar();
       r.trabajos.forEach((t, k) => conectarBotones(t, k, motivos));
+      v.querySelectorAll('[data-rescate]').forEach((b) => { b.onclick = () => pantallaRescate(b.dataset.rescate, pantallaTrabajos); });
     }
     $('btnActualizar').onclick = () => { $('btnActualizar').textContent = 'Actualizando…'; pantallaTrabajos(); };
     const tic = () => r.trabajos.forEach((t, k) => {
@@ -166,7 +167,7 @@
       '<span class="meta">de ' + (t.horas || '—') + ' h estándar</span></div>' +
       (t.horas ? '<div class="barra-avance" id="barra' + k + '"><i></i></div>' : '') +
       (e === 'pausada' ? '<p class="nota" id="pausa' + k + '"></p>' : '') +
-      botones + '</article>';
+      botones + (t.rescate ? '<button class="boton claro" style="margin-top:10px" data-rescate="' + esc(t.orden) + '">🚑 Datos del rescate (km y gastos)</button>' : '') + '</article>';
   }
 
   function conectarBotones(t, k, motivos) {
@@ -352,6 +353,8 @@
         campo('Nombre_quien_deja', 'Nombre de quien deja la unidad');
     } else if (paso === 3) {
       cuerpo = '<label class="campo"><span>Tipo de servicio (puedes elegir varios)</span>' + opciones('TipoServicio', b.tipos, 'data-tipo') + '</label>' +
+        '<div id="cajaRescate" class="apoyo"' + (esRescateB(b) ? '' : ' hidden') + '><div class="paso-titulo">🚑 Rescate: ¿cómo se paga?</div><div class="opciones" style="margin-top:6px">' +
+          ['Garantía', 'Cliente'].map((x) => '<button type="button" class="opcion" data-rcobro="' + x + '" aria-pressed="' + (d.Rescate_cobro === x) + '">' + (x === 'Garantía' ? '🛡 Garantía' : '💵 Cobro al cliente') + '</button>').join('') + '</div></div>' +
         '<div id="secServicio"></div>' +
         '<label class="campo"><span>Falla reportada / solicitud del cliente</span><textarea data-k="Falla_reportada">' + esc(d.Falla_reportada || '') + '</textarea></label>' +
         '<label class="campo"><span>Grupo / sistema</span>' + opciones('GrupoSistema', b.grupos, 'data-grupo') + '</label>' +
@@ -482,7 +485,11 @@
     }
     if (paso === 3) {
       variasOpciones('data-tipo', b.tipos); variasOpciones('data-grupo', b.grupos);
-      v.querySelectorAll('[data-tipo]').forEach((x) => { const antes = x.onclick; x.onclick = () => { antes(); pintarServicio(b, d); }; });
+      v.querySelectorAll('[data-tipo]').forEach((x) => { const antes = x.onclick; x.onclick = () => { antes(); pintarServicio(b, d); $('cajaRescate').hidden = !esRescateB(b); }; });
+      v.querySelectorAll('[data-rcobro]').forEach((x) => { x.onclick = () => {
+        d.Rescate_cobro = x.dataset.rcobro; guardarBorrador(b); error('');
+        v.querySelectorAll('[data-rcobro]').forEach((y) => y.setAttribute('aria-pressed', y === x));
+      }; });
       pintarServicio(b, d);
     }
     if (paso === 4) v.querySelectorAll('[data-inv]').forEach((x) => {
@@ -520,6 +527,8 @@
       }
       if (paso === 3) {
         if (!b.tipos.length) return error('Elige al menos un tipo de servicio.');
+        if (esRescateB(b) && !d.Rescate_cobro) return error('Rescate: elige si es por garantía o con cobro al cliente.');
+        if (!esRescateB(b)) delete d.Rescate_cobro;
         if (esPreventivo(b) && b.servTabla && !b.servicio) return error('Elige qué servicio de mantenimiento es (por kilometraje o por tiempo).');
         if (!d.Falla_reportada) d.Falla_reportada = esPreventivo(b) && b.servicio ? 'Servicio de mantenimiento preventivo ' + textoServicio(b.servicio) : '';
         if (!d.Falla_reportada) return error('Escribe la falla reportada o lo que pide el cliente.');
@@ -770,6 +779,134 @@
     pintarSecciones(numero, r, OFICINA.indexOf(normal(Api.sesion().usuario.rol)) >= 0);
     if (puedeEditar) $('editarOrden').onclick = () => pantallaEditarOrden(numero, r);
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
+  }
+
+  // ---------------------------------------------------------------- Rescate (garantía o cobro al cliente)
+  const esRescateB = (b) => (b.tipos || []).some((x) => /rescate/.test(normal(x)));
+  async function pantallaRescate(numero, volver) {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<div class="cargando">Cargando rescate de ' + esc(numero) + '…</div>';
+    let r, gente;
+    try { [r, gente] = await Promise.all([Api.llamar('rescate', { orden: numero }), tecnicos()]); }
+    catch (e) {
+      if (mi !== turno) return;
+      v.innerHTML = '<p class="error">' + esc(e.message) + '</p><button class="boton claro" id="volverR">← Regresar</button>';
+      $('volverR').onclick = volver; return;
+    }
+    if (mi !== turno) return;
+    const x = r.rescate, ofi = r.oficina;
+    const soyGerente = normal(Api.sesion().usuario.rol) === 'gerente de servicio';
+    const bloqueado = x.cerrado && !soyGerente;
+    const personas = (x.personas || []).slice();
+    if (!personas.length && !ofi) personas.push(Api.sesion().usuario.nombre);
+    let cobro = x.cobro || '', moneda = x.pagoMoneda || 'MXN';
+    const val = (n) => (n === '' || n == null ? '' : String(n));
+    const num = (id) => { const t = String($(id) ? $(id).value : '').replace(/[$,\s]/g, ''); return t === '' ? '' : Number(t); };
+    const g = x.gastos || {};
+    const campoN = (id, et, valor) => '<label class="campo"><span>' + et + '</span><input id="' + id + '" inputmode="decimal" value="' + esc(val(valor)) + '"' + (bloqueado ? ' disabled' : '') + '></label>';
+    const pesos2 = (n) => '$' + (Number(n) || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    v.innerHTML = '<button class="boton claro" id="volverR" style="margin-bottom:12px">← Regresar</button>' +
+      '<form class="tarjeta" id="formRescate" novalidate><h2 style="margin-top:0">🚑 Rescate · ' + esc(numero) + (r.modelo ? ' · ' + esc(r.modelo) : '') + '</h2>' +
+      (x.cerrado ? '<div class="unidad" style="margin-bottom:10px">✔ Rescate cerrado' + (soyGerente ? ' (como gerente puedes corregirlo)' : '') + '.</div>' : '') +
+      (ofi ? '<div class="paso-titulo">¿Cómo se paga?</div><div class="opciones" style="margin:6px 0 12px">' + ['Garantía', 'Cliente'].map((c) =>
+        '<button type="button" class="opcion" data-cob="' + c + '" aria-pressed="' + (cobro === c) + '"' + (bloqueado ? ' disabled' : '') + '>' + (c === 'Garantía' ? '🛡 Garantía' : '💵 Cobro al cliente') + '</button>').join('') + '</div>'
+        : (cobro ? '<p class="nota">Pago: ' + (cobro === 'Cliente' ? 'cobro al cliente' : 'garantía') + '</p>' : '')) +
+      '<div class="paso-titulo">🛣 Kilómetros</div>' +
+      '<div class="dos">' + campoN('rKmIda', 'Km de ida', x.kmIda) + campoN('rKmReg', 'Km de regreso', x.kmRegreso) + '</div>' +
+      '<p class="nota" id="rKmTot" style="margin-top:-6px"></p>' +
+      '<div class="paso-titulo" style="margin-top:10px">👷 Personas que fueron</div><div class="opciones" style="margin:6px 0 12px">' + gente.map((u) =>
+        '<button type="button" class="opcion" data-per="' + esc(u.nombre) + '" aria-pressed="' + personas.some((p) => normal(p) === normal(u.nombre)) + '"' + (bloqueado ? ' disabled' : '') + '>' + esc(u.nombre) + '</button>').join('') + '</div>' +
+      campoN('rDias', 'Días (ej. 1; medio día = 0.5)', x.dias) +
+      '<div class="paso-titulo" style="margin-top:10px">🧾 Gastos (MXN)</div>' +
+      '<div class="dos">' + campoN('gComb', '⛽ Combustible', g.combustible) + campoN('gCas', '🛣 Casetas', g.casetas) + '</div>' +
+      '<div class="dos">' + campoN('gCom', '🍽 Comida / viáticos', g.comida) + campoN('gHosp', '🏨 Hospedaje', g.hospedaje) + '</div>' +
+      campoN('gOtros', 'Otros', g.otros) +
+      '<label class="campo"><span>Nota (qué pasó, qué se hizo)</span><textarea id="rNota" rows="2"' + (bloqueado ? ' disabled' : '') + '>' + esc(x.nota || '') + '</textarea></label>' +
+      '<p class="nota" id="rGastosTot"></p>' +
+      (ofi ? '<div id="cajaPago"></div>' : '') +
+      (r.veAnalisis ? '<div id="cajaAnalisis"></div>' : '') +
+      '<p class="error" id="errR" hidden></p>' +
+      (bloqueado ? '' : '<button type="submit" class="boton primario" id="guardarR">Guardar</button>' +
+        (ofi && !x.cerrado ? '<button type="button" class="boton claro" style="margin-top:10px" id="cerrarR">✔ Cerrar rescate</button>' : '')) +
+      '</form>';
+
+    const err = (t) => { $('errR').textContent = t || ''; $('errR').hidden = !t; if (t) $('errR').scrollIntoView({ block: 'center' }); };
+    $('volverR').onclick = volver;
+    const totales = () => {
+      $('rKmTot').textContent = 'Km totales: ' + ((Number(num('rKmIda')) || 0) + (Number(num('rKmReg')) || 0)).toLocaleString('es-MX');
+      const gt = ['gComb', 'gCas', 'gCom', 'gHosp', 'gOtros'].reduce((s, id) => s + (Number(num(id)) || 0), 0);
+      $('rGastosTot').innerHTML = '<b>Gastos: ' + pesos2(gt) + '</b>';
+      if ($('pMxn')) { const m = Number(num('pMonto')) || 0; $('pMxn').textContent = moneda === 'USD' ? '= ' + pesos2(m * (Number(num('pTc')) || 0)) + ' MXN' : ''; }
+    };
+    const pintarPago = () => {
+      if (!$('cajaPago')) return;
+      $('cajaPago').innerHTML = cobro === 'Garantía'
+        ? '<div class="paso-titulo" style="margin-top:10px">🇨🇳 Pago de China (si la garantía se autoriza)</div>' +
+          '<div class="opciones" style="margin:6px 0 8px">' + ['MXN', 'USD'].map((m) => '<button type="button" class="opcion" data-mon="' + m + '" aria-pressed="' + (moneda === m) + '"' + (bloqueado ? ' disabled' : '') + '>' + m + '</button>').join('') + '</div>' +
+          '<div class="dos">' + campoN('pMonto', 'Monto autorizado', x.pagoMonto) + (moneda === 'USD' ? campoN('pTc', 'Tipo de cambio', x.tipoCambio) : '<span></span>') + '</div><p class="nota" id="pMxn"></p>'
+        : cobro === 'Cliente' ? '<div class="paso-titulo" style="margin-top:10px">💵 Cobro al cliente</div>' + campoN('pCliente', 'Monto que se cobra (MXN, sin IVA)', x.cobroCliente)
+        : '<p class="nota">Elige arriba si es garantía o cobro al cliente para capturar el pago.</p>';
+      $('cajaPago').querySelectorAll('[data-mon]').forEach((b) => { b.onclick = () => { x.pagoMonto = num('pMonto'); if ($('pTc')) x.tipoCambio = num('pTc'); moneda = b.dataset.mon; pintarPago(); }; });
+      $('cajaPago').querySelectorAll('input').forEach((i) => i.addEventListener('input', totales));
+      totales();
+    };
+    const pintarAnalisis = (an) => {
+      if (!$('cajaAnalisis')) return;
+      if (!an) { $('cajaAnalisis').innerHTML = '<div class="analisis"><div class="paso-titulo">📊 Análisis</div><p class="nota">Guarda los datos para ver si el pago cubre los gastos.</p></div>'; return; }
+      $('cajaAnalisis').innerHTML = '<div class="analisis ' + (an.cubre === true ? 'ok' : an.cubre === false ? 'mal' : '') + '">' +
+        '<div class="paso-titulo">📊 Análisis (solo gerente y coordinador)</div>' +
+        '<p>Gastos ' + pesos2(an.gastos) + ' + salarios ' + pesos2(an.salarios) + ' + km ' + pesos2(an.costoKm) + ' = <b>costo ' + pesos2(an.costo) + '</b></p>' +
+        (an.hayIngreso ? '<p>Pago ' + pesos2(an.ingreso) + ' → <b>' + (an.cubre ? '✅ Cubre · sobran ' + pesos2(an.resultado) : '❌ No cubre · faltan ' + pesos2(-an.resultado)) + '</b></p>'
+          : '<p class="nota">Falta capturar el pago para saber si cubre.</p>') +
+        (an.faltanSalario.length ? '<p class="nota">⚠ Falta el salario diario en Config de: ' + esc(an.faltanSalario.join(', ')) + ' (filas salario_diario_…).</p>' : '') +
+        (an.faltaCostoKm ? '<p class="nota">⚠ Falta el costo por km en Config (rescate_costo_km).</p>' : '') + '</div>';
+    };
+    v.querySelectorAll('[data-cob]').forEach((b) => { b.onclick = () => { cobro = b.dataset.cob; v.querySelectorAll('[data-cob]').forEach((y) => y.setAttribute('aria-pressed', y === b)); pintarPago(); }; });
+    v.querySelectorAll('[data-per]').forEach((b) => { b.onclick = () => {
+      const n = b.dataset.per, i = personas.findIndex((p) => normal(p) === normal(n));
+      if (i >= 0) personas.splice(i, 1); else personas.push(n);
+      b.setAttribute('aria-pressed', i < 0);
+    }; });
+    v.querySelectorAll('#formRescate input').forEach((i) => i.addEventListener('input', totales));
+    pintarPago(); pintarAnalisis(r.analisis); totales();
+
+    const guardar = async (cerrar) => {
+      err('');
+      const nums = { rKmIda: 'los km de ida', rKmReg: 'los km de regreso', rDias: 'los días', gComb: 'combustible', gCas: 'casetas', gCom: 'comida', gHosp: 'hospedaje', gOtros: 'otros', pMonto: 'el pago', pTc: 'el tipo de cambio', pCliente: 'el cobro' };
+      for (const id of Object.keys(nums)) { const n = num(id); if (n !== '' && !(n >= 0)) return err('Revisa ' + nums[id] + ': solo números.'); }
+      if (!personas.length) return err('Marca quién fue al rescate.');
+      const datos = { kmIda: num('rKmIda'), kmRegreso: num('rKmReg'), personas: personas, dias: num('rDias'), nota: $('rNota').value.trim(),
+        gastos: { combustible: num('gComb'), casetas: num('gCas'), comida: num('gCom'), hospedaje: num('gHosp'), otros: num('gOtros') } };
+      if (ofi) {
+        datos.cobro = cobro;
+        if (cobro === 'Garantía') {
+          datos.pagoMonto = num('pMonto'); datos.pagoMoneda = moneda;
+          if ($('pTc')) datos.tipoCambio = num('pTc');
+          if (moneda === 'USD' && datos.pagoMonto !== '' && !datos.tipoCambio) return err('Si el pago es en dólares, escribe el tipo de cambio.');
+        }
+        if (cobro === 'Cliente') datos.cobroCliente = num('pCliente');
+      }
+      if (cerrar) {
+        if (!cobro) return err('Antes de cerrar, elige si es garantía o cobro al cliente.');
+        datos.cerrar = true;
+      }
+      const b = $(cerrar ? 'cerrarR' : 'guardarR'); const t0 = b.textContent; b.disabled = true; b.textContent = 'Guardando…';
+      try {
+        const res = await Api.llamar('guardarRescate', { orden: numero, datos: datos });
+        aviso(cerrar ? '✔ Rescate cerrado' + (res.analisis && res.analisis.cubre === false ? ' · no cubre los gastos (se avisó al gerente)' : '') : '🚑 Rescate guardado');
+        if (cerrar) return volver();
+        pintarAnalisis(res.analisis);
+        b.disabled = false; b.textContent = t0;
+      } catch (e) { err(e.message); b.disabled = false; b.textContent = t0; }
+    };
+    $('formRescate').onsubmit = (ev) => { ev.preventDefault(); if (!bloqueado) guardar(false); };
+    if ($('cerrarR')) $('cerrarR').onclick = () => {
+      abrirHoja('¿Cerrar el rescate?', '<p class="nota">Ya no se podrá cambiar (solo el gerente). Si el pago no cubre los gastos, se le avisa al gerente.</p>' +
+        '<button class="boton primario" id="siCerrarR">Sí, cerrar</button><button class="boton" style="background:transparent" id="noCerrarR">Cancelar</button>');
+      $('noCerrarR').onclick = cerrarHoja;
+      $('siCerrarR').onclick = () => { cerrarHoja(); guardar(true); };
+    };
+    window.scrollTo(0, 0);
   }
 
   // ---------------------------------------------------------------- D: refacciones de la orden (cotización y pedidos)
@@ -1101,6 +1238,14 @@
         (historial || (editar ? '' : '<p class="nota">Sin movimientos de garantía.</p>')));
     }
 
+    // 🚑 Rescate
+    if (/rescate/.test(normal((o.Tipos_servicio_app || '') + ' ' + (o.Tipo_servicio || '')))) {
+      const veAn = ['gerente de servicio', 'coordinador'].indexOf(normal(Api.sesion().usuario.rol)) >= 0;
+      html += '<div class="tarjeta"><h2 style="margin-top:0">🚑 Rescate' + (o.Rescate_cobro ? ' · ' + (o.Rescate_cobro === 'Cliente' ? 'cobro al cliente' : 'garantía') : '') + '</h2>' +
+        '<p class="nota">Km, personas, días, gastos y pago' + (veAn ? ', y el análisis (¿el pago cubre los gastos?)' : '') + '.</p>' +
+        '<button class="boton primario" id="abrirRescate">Abrir hoja de rescate</button></div>';
+    }
+
     // 📦 Refacciones de la orden (cotización y pedidos)
     html += seccionRefacciones(r, editar && (!entregada || normal(Api.sesion().usuario.rol) === 'gerente de servicio'));
 
@@ -1167,6 +1312,7 @@
     cont.innerHTML = html;
     conectarSecciones(numero, r, editar, pendienteDe);
     conectarRefacciones(numero, r, editar && (!entregada || normal(Api.sesion().usuario.rol) === 'gerente de servicio'));
+    if ($('abrirRescate')) $('abrirRescate').onclick = () => pantallaRescate(numero, () => pantallaDetalle(numero));
     if (abrirSeccion && $(abrirSeccion)) { $(abrirSeccion).open = true; $(abrirSeccion).scrollIntoView({ block: 'start' }); }
     abrirSeccion = null;
   }

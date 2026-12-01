@@ -10,6 +10,7 @@
     { id: 'trabajos', ico: '🔧', texto: 'Mis trabajos', roles: 'todos' },
     { id: 'ordenes', ico: '📋', texto: 'Órdenes', roles: OFICINA },
     { id: 'asignar', ico: '👷', texto: 'Asignar', roles: JEFES },
+    { id: 'almacen', ico: '📦', texto: 'Almacén', roles: OFICINA },
     { id: 'tablero', ico: '📺', texto: 'Tablero', roles: OFICINA }
   ];
 
@@ -1603,7 +1604,148 @@
     window.scrollTo(0, 0);
   }
 
-  const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar };
+  // ---------------------------------------------------------------- F: almacén (refacciones, insumos y compras nacionales)
+  let filtroAlm = { tipo: 'Todos', texto: '' };
+  const PUNTO = { rojo: '🔴', amarillo: '🟡', verde: '🟢' };
+  async function pantallaAlmacen() {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<div class="cargando">Cargando almacén…</div>';
+    let r;
+    try { r = await Api.llamar('almacen'); } catch (e) { if (mi === turno) v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (mi !== turno || actual !== 'almacen') return;
+    const tipos = ['Todos'].concat(r.tipos || []);
+    v.innerHTML = '<div class="tarjeta"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:0">📦 Almacén</h2>' +
+      '<span class="nota">🔴 ' + r.resumen.rojo + ' · 🟡 ' + r.resumen.amarillo + ' · ' + r.resumen.total + ' artículos</span></div>' +
+      '<p class="nota" style="margin:6px 0 0">🔴 comprar ya · 🟡 comprar en 7 días o menos · 🟢 alcanza. La fecha de compra ya resta los días del proveedor y ' + (r.margen || 0) + ' días de margen.</p></div>' +
+      '<div class="fila-botones" style="margin-top:0;margin-bottom:12px"><button class="boton primario" id="almNuevo">＋ Artículo</button><button class="boton claro" id="almExcel">📥 Cargar Excel</button></div>' +
+      '<input type="file" id="almArchivo" accept=".xlsx,.xlsm,.xls" hidden>' +
+      '<input id="almBuscar" placeholder="Buscar por clave o descripción" value="' + esc(filtroAlm.texto) + '" style="margin-bottom:8px">' +
+      '<div class="filtro" style="margin-bottom:10px">' + tipos.map((t) => '<button data-almt="' + esc(t) + '" aria-pressed="' + (filtroAlm.tipo === t) + '">' + esc(t) + '</button>').join('') + '</div>' +
+      '<div id="almLista"></div>';
+    const pintar = () => {
+      const q = normal(filtroAlm.texto);
+      const lista = r.articulos.filter((a) => (filtroAlm.tipo === 'Todos' || normal(a.tipo) === normal(filtroAlm.tipo)) &&
+        (!q || normal(a.clave + ' ' + a.descripcion).indexOf(q) >= 0));
+      $('almLista').innerHTML = lista.length ? lista.map((a) => '<button class="tarjeta orden-tarjeta alm-' + a.semaforo + '" data-alm="' + esc(a.clave) + '">' +
+        '<div style="display:flex;justify-content:space-between;gap:8px"><b>' + PUNTO[a.semaforo] + ' ' + esc(a.descripcion) + '</b><span class="alm-exist">' + fmtCant(a.existencia) + ' ' + esc(a.unidad) + '</span></div>' +
+        '<div class="linea2">' + esc(a.clave) + ' · ' + esc(a.tipo) + (a.minimo ? ' · mínimo ' + fmtCant(a.minimo) : '') + (a.diasProveedor ? ' · proveedor ' + a.diasProveedor + ' días' : '') + '</div>' +
+        '<div class="linea2">' + (a.consumoDia ? 'Gasta ~' + fmtCant(a.consumoDia) + ' ' + esc(a.unidad) + '/día · alcanza ~' + a.alcanzaDias + ' días · <b>comprar antes del ' + esc(a.fechaCompra) + '</b>'
+          : (a.bajoMinimo ? '<b>Bajo el mínimo: comprar</b>' : 'Sin consumo todavía')) + '</div></button>').join('')
+        : '<div class="vacio"><div class="icono">📦</div><p>' + (r.articulos.length ? 'Nada con ese filtro.' : 'Todavía no hay artículos. Da de alta uno o carga un Excel.') + '</p></div>';
+      $('almLista').querySelectorAll('[data-alm]').forEach((b) => { b.onclick = () => accionesArticulo(r.articulos.find((x) => x.clave === b.dataset.alm), r); });
+    };
+    $('almBuscar').addEventListener('input', () => { filtroAlm.texto = $('almBuscar').value; pintar(); });
+    v.querySelectorAll('[data-almt]').forEach((b) => { b.onclick = () => { filtroAlm.tipo = b.dataset.almt; v.querySelectorAll('[data-almt]').forEach((y) => y.setAttribute('aria-pressed', y === b)); pintar(); }; });
+    $('almNuevo').onclick = () => formArticulo(null, r);
+    $('almExcel').onclick = () => $('almArchivo').click();
+    $('almArchivo').onchange = () => { const f = $('almArchivo').files[0]; $('almArchivo').value = ''; if (f) importarAlmacen(f); };
+    pintar();
+  }
+  const fmtCant = (n) => (Number(n) || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
+
+  function accionesArticulo(a, r) {
+    abrirHoja(PUNTO[a.semaforo] + ' ' + a.descripcion,
+      '<p class="nota">' + esc(a.clave) + ' · ' + esc(a.tipo) + ' · hay <b>' + fmtCant(a.existencia) + ' ' + esc(a.unidad) + '</b>' + (a.proveedor ? ' · ' + esc(a.proveedor) : '') + '</p>' +
+      '<div class="fila-botones" style="margin-top:6px"><button class="boton verde" data-mov="Entrada">➕ Entrada</button><button class="boton ambar" data-mov="Salida">➖ Salida</button></div>' +
+      '<div class="fila-botones"><button class="boton claro" data-mov="Ajuste">🔢 Conteo físico</button><button class="boton claro" id="almEditar">✏️ Editar</button></div>' +
+      '<button class="boton claro" style="margin-top:10px" id="almHist">🕑 Historial</button>' +
+      '<button class="boton" style="background:transparent" id="almCerrar">Cerrar</button>');
+    $('almCerrar').onclick = cerrarHoja;
+    $('almEditar').onclick = () => formArticulo(a, r);
+    $('almHist').onclick = async () => {
+      $('almHist').textContent = 'Cargando…';
+      try {
+        const h = await Api.llamar('almacenHistorial', { clave: a.clave });
+        abrirHoja('🕑 ' + a.descripcion, (h.movimientos.length ? h.movimientos.map((m) => '<p style="margin:6px 0;font-size:14px"><b>' + esc(m.movimiento) + ' ' + (m.cantidad > 0 && m.movimiento !== 'Salida' ? '+' : '') + fmtCant(m.movimiento === 'Salida' ? -m.cantidad : m.cantidad) + '</b> → ' + fmtCant(m.existencia) + ' ' + esc(a.unidad) +
+          '<br><span class="nota">' + esc(m.fecha) + ' · ' + esc(m.quien) + ' · ' + esc(m.origen) + (m.orden ? ' · ' + esc(m.orden) : '') + (m.nota ? ' · ' + esc(m.nota) : '') + '</span></p>').join('') : '<p class="nota">Sin movimientos.</p>') +
+          '<button class="boton" style="background:transparent" id="histCerrar">Cerrar</button>');
+        $('histCerrar').onclick = cerrarHoja;
+      } catch (e) { aviso(e.message); cerrarHoja(); }
+    };
+    $('veloCuerpo').querySelectorAll('[data-mov]').forEach((b) => { b.onclick = () => movimientoArticulo(a, b.dataset.mov); });
+  }
+
+  function movimientoArticulo(a, mov) {
+    const titulo = { Entrada: '➕ Entrada de ', Salida: '➖ Salida de ', Ajuste: '🔢 Conteo físico de ' }[mov] + a.descripcion;
+    abrirHoja(titulo,
+      '<p class="nota">Hay ' + fmtCant(a.existencia) + ' ' + esc(a.unidad) + '.' + (mov === 'Ajuste' ? ' Escribe cuánto contaste: la existencia queda igual a ese número.' : '') + '</p>' +
+      '<label class="campo"><span>' + (mov === 'Ajuste' ? 'Cantidad contada' : 'Cantidad') + ' (' + esc(a.unidad || 'unidades') + ')</span><input id="movCant" inputmode="decimal"></label>' +
+      (mov === 'Salida' ? '<label class="campo"><span>Orden (opcional)</span><input id="movOrden" placeholder="Ej. OS-1090" autocapitalize="characters"></label>' : '') +
+      '<label class="campo"><span>Nota (opcional)</span><input id="movNota" placeholder="' + (mov === 'Entrada' ? 'Ej. factura o pedido' : 'Ej. motivo') + '"></label>' +
+      '<p class="error" id="movErr" hidden></p><button class="boton primario" id="movGuardar">Guardar</button><button class="boton" style="background:transparent" id="movCancelar">Cancelar</button>');
+    $('movCancelar').onclick = cerrarHoja;
+    $('movGuardar').onclick = async () => {
+      const e = (t) => { $('movErr').textContent = t; $('movErr').hidden = !t; };
+      const c = Number(String($('movCant').value).replace(/[,\s]/g, ''));
+      if ($('movCant').value.trim() === '' || !isFinite(c) || c < 0 || (mov !== 'Ajuste' && c === 0)) return e('Escribe una cantidad válida.');
+      $('movGuardar').disabled = true; $('movGuardar').textContent = 'Guardando…';
+      try {
+        await Api.llamar('almacenMovimiento', { clave: a.clave, movimiento: mov, cantidad: c, nota: $('movNota').value.trim(), orden: $('movOrden') ? $('movOrden').value.trim().toUpperCase() : '' });
+        cerrarHoja(); aviso('📦 ' + mov + ' guardada'); pantallaAlmacen();
+      } catch (x) { e(x.message); $('movGuardar').disabled = false; $('movGuardar').textContent = 'Guardar'; }
+    };
+  }
+
+  function formArticulo(a, r) {
+    const nuevo = !a; a = a || { tipo: 'Insumo' };
+    const campo = (id, et, val, extra) => '<label class="campo"><span>' + et + '</span><input id="' + id + '" value="' + esc(val == null ? '' : val) + '" ' + (extra || '') + '></label>';
+    abrirHoja(nuevo ? '＋ Artículo nuevo' : '✏️ ' + a.descripcion,
+      campo('faClave', 'Clave o número de parte', a.clave, 'autocapitalize="characters"') + campo('faDesc', 'Descripción', a.descripcion) +
+      '<label class="campo"><span>Tipo</span><select id="faTipo">' + (r.tipos || []).map((t) => '<option' + (t === a.tipo ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>' +
+      '<div class="dos">' + campo('faUd', 'Unidad', a.unidad, 'placeholder="L, Pz, kg"') + (nuevo ? campo('faExist', 'Existencia actual', '', 'inputmode="decimal"') : '<span></span>') + '</div>' +
+      '<div class="dos">' + campo('faMin', 'Mínimo', a.minimo || '', 'inputmode="decimal"') + campo('faDias', 'Días que tarda el proveedor', a.diasProveedor || '', 'inputmode="numeric"') + '</div>' +
+      campo('faProv', 'Proveedor (opcional)', a.proveedor) + campo('faNotas', 'Notas (opcional)', a.notas) +
+      (nuevo ? '' : '<p class="nota">La existencia se cambia con Entrada, Salida o Conteo físico.</p>') +
+      '<p class="error" id="faErr" hidden></p><button class="boton primario" id="faGuardar">Guardar</button><button class="boton" style="background:transparent" id="faCancelar">Cancelar</button>');
+    $('faCancelar').onclick = cerrarHoja;
+    $('faGuardar').onclick = async () => {
+      const e = (t) => { $('faErr').textContent = t; $('faErr').hidden = !t; };
+      const art = { clave: $('faClave').value.trim(), descripcion: $('faDesc').value.trim(), tipo: $('faTipo').value, unidad: $('faUd').value.trim(),
+        minimo: $('faMin').value.trim(), diasProveedor: $('faDias').value.trim(), proveedor: $('faProv').value.trim(), notas: $('faNotas').value.trim() };
+      if (nuevo) art.existencia = $('faExist').value.trim();
+      if (!art.clave || !art.descripcion) return e('Escribe la clave y la descripción.');
+      for (const [k, n] of [['minimo', 'el mínimo'], ['diasProveedor', 'los días del proveedor'], ['existencia', 'la existencia']]) {
+        if (art[k] !== undefined && art[k] !== '' && !(Number(String(art[k]).replace(',', '.')) >= 0)) return e('Revisa ' + n + '.');
+      }
+      $('faGuardar').disabled = true; $('faGuardar').textContent = 'Guardando…';
+      try {
+        await Api.llamar('almacenGuardar', { articulo: art, nuevo: nuevo, claveAnterior: nuevo ? undefined : a.clave });
+        cerrarHoja(); aviso('📦 ' + (nuevo ? 'Artículo dado de alta' : 'Artículo actualizado')); pantallaAlmacen();
+      } catch (x) { e(x.message); $('faGuardar').disabled = false; $('faGuardar').textContent = 'Guardar'; }
+    };
+  }
+
+  /** Lee un Excel con columnas: Clave, Descripción, Tipo, Unidad, Existencia, Mínimo, Días proveedor, Proveedor. */
+  async function importarAlmacen(file) {
+    try {
+      if (!window.XLSX) await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar el lector de Excel.')); document.head.appendChild(s); });
+      const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array', bookVBA: false });
+      const filas = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+      const rEnc = filas.findIndex((f) => f.some((c) => /^(clave|no\.? ?de parte|numero de parte)$/.test(normal(c))));
+      if (rEnc < 0) throw new Error('El Excel debe tener una columna "Clave" (o "No. de parte") y "Descripción".');
+      const enc = filas[rEnc].map(normal);
+      const col = (re) => enc.findIndex((x) => re.test(x));
+      const C = { clave: col(/^(clave|no\.? ?de parte|numero de parte)$/), desc: col(/^descripcion/), tipo: col(/^tipo/), ud: col(/^(unidad|ud\.?)$/),
+        exist: col(/^(existencia|cantidad|stock)/), min: col(/^minimo/), dias: col(/dias/), prov: col(/^proveedor/) };
+      const val = (f, i) => (i >= 0 ? String(f[i] == null ? '' : f[i]).trim() : '');
+      const articulos = filas.slice(rEnc + 1).map((f) => ({ clave: val(f, C.clave), descripcion: val(f, C.desc), tipo: val(f, C.tipo) || 'Insumo', unidad: val(f, C.ud),
+        existencia: val(f, C.exist), minimo: val(f, C.min), diasProveedor: val(f, C.dias), proveedor: val(f, C.prov) })).filter((a) => a.clave && a.descripcion);
+      if (!articulos.length) throw new Error('No encontré artículos (cada renglón necesita clave y descripción).');
+      abrirHoja('📥 Cargar ' + articulos.length + ' artículos',
+        '<p class="nota">Los que ya existen se actualizan y su existencia queda igual a la del archivo (como conteo físico). Los nuevos se dan de alta.</p>' +
+        '<div style="max-height:40vh;overflow:auto">' + articulos.slice(0, 60).map((a) => '<p style="margin:4px 0;font-size:14px"><b>' + esc(a.clave) + '</b> · ' + esc(a.descripcion) + ' · ' + esc(a.existencia || '0') + ' ' + esc(a.unidad) + '</p>').join('') +
+        (articulos.length > 60 ? '<p class="nota">… y ' + (articulos.length - 60) + ' más</p>' : '') + '</div>' +
+        '<p class="error" id="impErr" hidden></p><button class="boton primario" id="impSi">Cargar</button><button class="boton" style="background:transparent" id="impNo">Cancelar</button>');
+      $('impNo').onclick = cerrarHoja;
+      $('impSi').onclick = async () => {
+        $('impSi').disabled = true; $('impSi').textContent = 'Cargando…';
+        try { const res = await Api.llamar('almacenImportar', { articulos: articulos }); cerrarHoja(); aviso('📥 ' + res.nuevos + ' nuevos · ' + res.actualizados + ' actualizados'); pantallaAlmacen(); }
+        catch (x) { $('impErr').textContent = x.message; $('impErr').hidden = false; $('impSi').disabled = false; $('impSi').textContent = 'Cargar'; }
+      };
+    } catch (e) { aviso(e.message); }
+  }
+
+  const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar, almacen: pantallaAlmacen };
 
   // ---------------------------------------------------------------- arranque
   $('btnSalir').onclick = async () => {

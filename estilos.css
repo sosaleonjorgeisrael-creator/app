@@ -144,3 +144,8 @@ select:disabled { background: #F1F3F6; color: var(--texto-2); }
 .analisis.ok { background: var(--verde-claro); }
 .analisis.mal { background: var(--rojo-claro); }
 .analisis p { margin: 6px 0; }
+/* Almacén */
+.alm-exist { font-weight: 700; font-size: 18px; white-space: nowrap; }
+.alm-rojo { border-left: 5px solid var(--rojo); }
+.alm-amarillo { border-left: 5px solid var(--ambar); }
+.alm-verde { border-left: 5px solid var(--verde); }

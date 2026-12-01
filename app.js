@@ -1761,6 +1761,25 @@
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('modo-tv')) mantenerEncendida(true); });
 
+  /** ⏳ Pedidos pendientes (refacciones "Pedida" que no han llegado): del de más tiempo al de menos. */
+  function seccionPedidos(pedidos) {
+    pedidos = pedidos || [];
+    const fila = (p) => {
+      const clase = p.dias >= 7 ? 'vencida' : p.dias >= 3 ? 'pausa' : 'pendiente';
+      return '<div class="tb-fila" style="align-items:flex-start"><div><b>' + esc(p.orden) + ' · ' + esc(p.modelo || '—') + '</b>' +
+        '<br><span class="nota">Pedido ' + esc(p.pedido) + (p.vin ? ' · serie ' + esc(p.vin) : '') + '</span>' +
+        '<br><span class="nota">' + p.piezas.length + (p.piezas.length === 1 ? ' pieza: ' : ' piezas: ') + esc(p.piezas.slice(0, 3).join(', ')) + (p.piezas.length > 3 ? '…' : '') + '</span></div>' +
+        '<span class="chip ' + clase + '" style="text-align:center">' + (p.dias ? p.dias + (p.dias === 1 ? ' día' : ' días') : p.horas + ' h') + '<br><small>desde ' + esc(p.fecha) + '</small></span></div>';
+    };
+    let cuerpo;
+    if (!pedidos.length) cuerpo = '<p class="nota">No hay pedidos pendientes. 🟢</p>';
+    else if (pedidos.length <= 8) cuerpo = '<div class="paso-titulo">Del de más tiempo al de menos</div>' + pedidos.map(fila).join('');
+    else cuerpo = '<div class="paso-titulo">⏳ Los de más tiempo</div>' + pedidos.slice(0, 4).map(fila).join('') +
+      '<p class="nota" style="text-align:center">… ' + (pedidos.length - 8) + ' pedidos más …</p>' +
+      '<div class="paso-titulo">🆕 Los más recientes</div>' + pedidos.slice(-4).map(fila).join('');
+    return '<section class="tarjeta"><h2>⏳ Pedidos pendientes' + (pedidos.length ? ' · ' + pedidos.length : '') + '</h2>' + cuerpo + '</section>';
+  }
+
   /** 🏆 Quién lleva más generado: mano de obra = horas estándar terminadas × tarifa (mes en curso, y lo de hoy). */
   function seccionRanking(rk) {
     if (!rk || !(rk.mes || []).length) return '';
@@ -1819,11 +1838,12 @@
           '<div class="barra-avance"><i style="width:' + (o.avance || 0) + '%"></i></div><div class="nota">Avance ' + (o.avance || 0) + ' %' +
             ((o.operaciones || []).length ? ' · ' + o.operaciones.filter((x) => normal(x.estatus) === 'terminada').length + ' de ' + o.operaciones.length + ' operaciones' : ' · sin operaciones') + '</div></div>').join('')
           : '<p class="nota">No hay órdenes abiertas.</p>') + '</section>' +
+        '<div class="tb-pila">' + seccionPedidos(r.pedidos) +
         '<section class="tarjeta"><h2>🛒 Comprar pronto</h2>' + (comprar.length ? comprar.map((c) =>
           '<div class="tb-fila"><div><b>' + PUNTO[c.semaforo] + ' ' + esc(c.descripcion) + '</b><br><span class="nota">' + esc(c.clave) + ' · quedan ' + fmtCant(c.existencia) + ' ' + esc(c.unidad || '') +
           (c.alcanzaDias != null ? ' · alcanza ~' + c.alcanzaDias + ' días' : '') + (c.bajoMinimo ? ' · bajo el mínimo' : '') + '</span></div>' +
           (c.fechaCompra ? '<span class="nota" style="white-space:nowrap">antes del<br><b>' + esc(c.fechaCompra) + '</b></span>' : '') + '</div>').join('')
-          : '<p class="nota">Todo el almacén alcanza. 🟢</p>') + '</section>' +
+          : '<p class="nota">Todo el almacén alcanza. 🟢</p>') + '</section></div>' +
       '</div>' +
       (enTV ? '<button class="boton claro tb-salir" id="tbSalir">Salir de pantalla completa</button>'
         : '<button class="boton primario" style="margin-top:12px" id="tbTV">📺 Pantalla completa para la TV</button>' +

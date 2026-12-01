@@ -1761,6 +1761,28 @@
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('modo-tv')) mantenerEncendida(true); });
 
+  /** 🏆 Quién lleva más generado: mano de obra = horas estándar terminadas × tarifa (mes en curso, y lo de hoy). */
+  function seccionRanking(rk) {
+    if (!rk || !(rk.mes || []).length) return '';
+    const hoy = {};
+    (rk.hoy || []).forEach((x) => { hoy[normal(x.mecanico)] = x; });
+    const max = Math.max(1, ...rk.mes.map((x) => x.generado || x.horasStd));
+    const medalla = ['🥇', '🥈', '🥉'];
+    const dinero = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-MX');
+    return '<section class="tarjeta"><h2>🏆 Quién lleva más generado</h2>' +
+      '<p class="nota" style="margin-top:-6px">Mano de obra del mes ' + esc(rk.nombreMes || '') + ' (horas estándar terminadas × ' + dinero(rk.tarifa) + '/h)</p>' +
+      rk.mes.map((x, i) => {
+        const h = hoy[normal(x.mecanico)] || {};
+        const valor = rk.tarifa ? x.generado : x.horasStd;
+        return '<div class="tb-rank"><div class="tb-fila" style="border:0;padding:0"><b>' + (x.horasStd > 0 ? (medalla[i] || (i + 1) + '.') : '·') + ' ' + esc(x.mecanico) + '</b>' +
+          '<b class="tb-dinero">' + (rk.tarifa ? dinero(x.generado) : x.horasStd + ' h') + '</b></div>' +
+          '<div class="barra-avance"><i style="width:' + Math.round(valor / max * 100) + '%"></i></div>' +
+          '<div class="nota">' + x.horasStd + ' h estándar · ' + x.operaciones + ' operaciones' + (x.eficiencia != null ? ' · eficiencia ' + x.eficiencia + ' %' : '') +
+          ' · hoy ' + (rk.tarifa ? dinero(h.generado) : (h.horasStd || 0) + ' h') + '</div></div>';
+      }).join('') +
+      (!rk.tarifa ? '<p class="nota">⚠ Falta la tarifa en Config (tarifa_mo_hora): se muestran horas.</p>' : '') + '</section>';
+  }
+
   async function pantallaTablero(soloRefrescar) {
     const v = $('vista');
     document.body.classList.add('ancho');
@@ -1785,10 +1807,11 @@
       '<div class="tb-cifras">' + cifra(ordenes.length, 'órdenes abiertas') + cifra(trabajando.length, 'trabajando ahora', 'verde') +
         cifra(vencidas, 'promesas vencidas', vencidas ? 'rojo' : '') + cifra(comprar.filter((c) => c.semaforo === 'rojo').length, 'por comprar ya', comprar.some((c) => c.semaforo === 'rojo') ? 'rojo' : '') + '</div>' +
       '<div class="tb-columnas">' +
-        '<section class="tarjeta"><h2>👷 Trabajando ahora</h2>' + (trabajando.length ? trabajando.map((t) =>
+        '<div class="tb-pila"><section class="tarjeta"><h2>👷 Trabajando ahora</h2>' + (trabajando.length ? trabajando.map((t) =>
           '<div class="tb-fila"><div><b>' + esc(t.mecanico) + '</b><br><span class="nota">' + esc(t.orden) + ' · ' + esc(t.operacion) + '</span></div>' +
           '<span class="chip ' + (normal(t.estatus) === 'pausada' ? 'pausa">⏸ Pausa' : 'proceso">▶ Trabajando') + '</span></div>').join('') : '<p class="nota">Nadie tiene una operación iniciada.</p>') +
           (libres.length ? '<div class="paso-titulo" style="margin-top:12px">Sin operación iniciada</div><p style="margin:4px 0">' + libres.map((u) => esc(u.nombre)).join(' · ') + '</p>' : '') + '</section>' +
+        seccionRanking(r.ranking) + '</div>' +
         '<section class="tarjeta"><h2>📋 Órdenes abiertas</h2>' + (ordenes.length ? ordenes.map((o) =>
           '<div class="tb-orden' + (o.vencida ? ' vencida' : '') + '"><div class="tb-fila" style="border:0;padding:0"><b>' + esc(o.orden) + ' · ' + esc(o.modelo || '') + '</b>' +
             (o.vencida ? '<span class="chip vencida">⚠️ Vencida</span>' : '<span class="chip pendiente">' + esc(o.estatus || 'Recibida') + '</span>') + '</div>' +

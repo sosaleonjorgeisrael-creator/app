@@ -183,3 +183,7 @@ body.modo-tv .tb-columnas h2 { font-size: 26px; }
 .tb-salir:hover, .tb-salir:focus { opacity: 1; }
 body.modo-tv .tb-cabeza h2 { font-size: 32px; }
 body.modo-tv .tb-orden b, body.modo-tv .tb-fila b { font-size: 22px; }
+.tb-pila { display: grid; gap: 12px; }
+.tb-rank { padding: 8px 0; border-bottom: 1px solid var(--borde); }
+.tb-dinero { color: var(--verde); white-space: nowrap; }
+body.modo-tv .tb-dinero { font-size: 24px; }

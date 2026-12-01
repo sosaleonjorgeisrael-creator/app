@@ -715,7 +715,11 @@
     if (mi !== turno) return;
     const o = r.orden;
     const puedeAsignar = JEFES.indexOf(normal(Api.sesion().usuario.rol)) >= 0;
-    const puedeBorrar = ['asesor', 'coordinador', 'gerente de servicio'].indexOf(normal(Api.sesion().usuario.rol)) >= 0;
+    const rolYo = normal(Api.sesion().usuario.rol);
+    const soyGerente = rolYo === 'gerente de servicio';
+    const puedeBorrar = OFICINA.indexOf(rolYo) >= 0;   // el gerente borra directo; los demás piden autorización
+    const entregadaYa = normal(o.Estatus_app) === 'entregada';
+    const puedeEditar = OFICINA.indexOf(rolYo) >= 0 && (!entregadaYa || soyGerente);
     v.innerHTML = '<button class="boton claro" id="volver" style="margin-bottom:12px">← Órdenes</button>' +
       '<div class="tarjeta"><div style="display:flex;justify-content:space-between;gap:8px"><h2 style="margin:0">' + esc(o.No_orden_app) + ' · ' + esc(o.Modelo) + '</h2>' +
       '<span class="chip pendiente">' + esc(o.Estatus_app || 'Recibida') + '</span></div>' +
@@ -729,6 +733,7 @@
         '<br><span class="nota">' + esc(op.mecanico || 'Sin mecánico') + ' · ' + op.horas + ' h</span>' + verDetalle(op.detalle) + '</span><span class="chip ' +
         ({ 'en proceso': 'proceso', pausada: 'pausa', terminada: 'terminada' }[normal(op.estatus)] || 'pendiente') + '">' + esc(op.estatus) + '</span></div>').join('')
         : '<p class="nota">Todavía no tiene operaciones asignadas.</p>') + '</div>' +
+      (puedeEditar ? '<button class="boton claro" style="margin-bottom:12px" id="editarOrden">✏️ Modificar datos de la orden</button>' : '') +
       '<div id="secciones"></div>' +
       '<button class="boton verde" id="pdfDetalle">📄 PDF para el cliente</button>' +
       (puedeAsignar ? '<button class="boton primario" style="margin-top:10px" id="asignarDetalle">👷 Asignar mecánico</button>' : '') +
@@ -737,30 +742,143 @@
     if (puedeBorrar) $('borrarOrden').onclick = () => {
       const empezada = r.operaciones.some((op) => normal(op.estatus) !== 'pendiente');
       if (empezada) return aviso('No se puede borrar: ya hay trabajo registrado en ' + numero + '.');
+      const textoBoton = soyGerente ? 'Sí, borrar ' + numero : '📨 Pedir autorización para borrar';
       abrirHoja('🗑 ¿Borrar ' + numero + '?',
-        '<p class="nota">Se borran la orden, sus operaciones e inventario. No se puede deshacer y el folio ' + esc(numero) + ' no se vuelve a usar. ' +
-        'Se avisa al jefe de taller, al coordinador y al grupo.</p>' +
+        '<p class="nota">Se borran la orden, sus operaciones e inventario. No se puede deshacer y el folio ' + esc(numero) + ' no se vuelve a usar.</p>' +
+        (soyGerente ? '' : '<p class="nota"><b>Necesita autorización del gerente:</b> le llega tu solicitud por Telegram y la orden se borra solo cuando él la autorice. Te llega la respuesta.</p>') +
         '<label class="campo"><span>Motivo (obligatorio)</span><input id="motivoBorrar" placeholder="Ej. VIN equivocado, orden duplicada"></label>' +
         '<p class="error" id="errBorrar" hidden></p>' +
-        '<button class="boton" style="background:var(--rojo);color:#fff" id="siBorrar">Sí, borrar ' + esc(numero) + '</button>' +
+        '<button class="boton" style="background:var(--rojo);color:#fff" id="siBorrar">' + esc(textoBoton) + '</button>' +
         '<button class="boton" style="background:transparent" id="noBorrar">Cancelar</button>');
       $('noBorrar').onclick = cerrarHoja;
       $('siBorrar').onclick = async () => {
         const motivo = $('motivoBorrar').value.trim();
         if (!motivo) { $('errBorrar').textContent = 'Escribe el motivo.'; $('errBorrar').hidden = false; return; }
-        $('siBorrar').disabled = true; $('siBorrar').textContent = 'Borrando…';
+        $('siBorrar').disabled = true; $('siBorrar').textContent = soyGerente ? 'Borrando…' : 'Enviando…';
         try {
-          await Api.llamar('borrarOrden', { orden: numero, motivo: motivo });
-          cerrarHoja(); aviso('🗑 ' + numero + ' borrada'); pantallaOrdenes();
+          const res = await Api.llamar('borrarOrden', { orden: numero, motivo: motivo });
+          cerrarHoja();
+          if (res.solicitud) aviso(res.yaEnviada ? '📨 Ya habías pedido borrar ' + numero + '; falta que el gerente responda.' : '📨 Solicitud enviada al gerente. ' + numero + ' se borra cuando la autorice.');
+          else { aviso('🗑 ' + numero + ' borrada'); pantallaOrdenes(); }
         } catch (e) {
           $('errBorrar').textContent = e.message; $('errBorrar').hidden = false;
-          $('siBorrar').disabled = false; $('siBorrar').textContent = 'Sí, borrar ' + numero;
+          $('siBorrar').disabled = false; $('siBorrar').textContent = textoBoton;
         }
       };
     };
     $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones, garantias: r.garantias }, $('pdfDetalle'));
     pintarSecciones(numero, r, OFICINA.indexOf(normal(Api.sesion().usuario.rol)) >= 0);
+    if (puedeEditar) $('editarOrden').onclick = () => pantallaEditarOrden(numero, r);
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
+  }
+
+  // ---------------------------------------------------------------- E: modificar cualquier dato de la orden (se avisa al gerente)
+  async function pantallaEditarOrden(numero, r) {
+    const mi = ++turno, v = $('vista');
+    v.innerHTML = '<div class="cargando">Preparando…</div>';
+    try { await datosBase(); } catch (e) { v.innerHTML = '<p class="error">' + esc(e.message) + '</p>'; return; }
+    if (mi !== turno) return;
+    const o = r.orden;
+    const d = {};   // valores que se están editando
+    const soyGerente = normal(Api.sesion().usuario.rol) === 'gerente de servicio';
+    const aISO = (f) => { const m = String(f || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : (/^\d{4}-\d{2}-\d{2}$/.test(f) ? f : ''); };
+    const deISO = (f) => { const m = String(f || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
+    const tipos0 = String(o.Tipos_servicio_app || o.Tipo_servicio || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const grupos0 = String(o.Grupo_sistema || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const tipos = tipos0.slice(), grupos = grupos0.slice();
+    const inv0 = {};
+    (r.inventario || []).forEach((x) => { inv0[x.punto] = x.estado !== '✗'; });
+    const inv = Object.assign({}, inv0);
+    const puntos = valores('Inventario').length ? valores('Inventario') : Object.keys(inv0);
+    const campo = (k, et, extra) => '<label class="campo"><span>' + et + '</span><input data-e="' + k + '" value="' + esc(o[k] == null ? '' : o[k]) + '" ' + (extra || '') + '></label>';
+    const area = (k, et) => '<label class="campo"><span>' + et + '</span><textarea data-e="' + k + '" rows="3">' + esc(o[k] || '') + '</textarea></label>';
+    const chips = (lista, elegidos, attr) => '<div class="opciones">' + valores(lista).map((x) =>
+      '<button type="button" class="opcion" ' + attr + '="' + esc(x) + '" aria-pressed="' + (elegidos.some((y) => normal(y) === normal(x))) + '">' + esc(x) + '</button>').join('') + '</div>';
+    const nivelActual = (x) => (/^\d+$/.test(String(x || '')) ? String(x) : '');
+    const sinU = () => sinUrea($('eModelo') ? $('eModelo').value : o.Modelo);
+
+    v.innerHTML = '<button class="boton claro" id="volverE" style="margin-bottom:12px">← ' + esc(numero) + '</button>' +
+      '<form class="tarjeta" id="formEditar" novalidate><h2 style="margin-top:0">✏️ Modificar ' + esc(numero) + '</h2>' +
+      (soyGerente ? '' : '<div class="unidad" style="margin-bottom:12px">Lo que cambies se guarda al momento y al gerente le llega por Telegram qué cambió (antes → después).</div>') +
+      '<div class="paso-titulo">👤 Cliente</div>' +
+      campo('Razon_social', 'Razón social') + '<div class="dos">' + campo('RFC', 'R.F.C.', 'autocapitalize="characters" maxlength="13"') + campo('CP_fiscal', 'C.P. fiscal', 'inputmode="numeric" maxlength="5"') + '</div>' +
+      campo('Regimen_fiscal', 'Régimen fiscal') + campo('Domicilio_fiscal', 'Domicilio fiscal') +
+      '<div class="dos">' + campo('Telefono', 'Teléfono', 'inputmode="tel"') + campo('Correo', 'Correo', 'inputmode="email"') + '</div>' +
+      campo('Nombre_quien_deja', 'Nombre de quien deja la unidad') +
+      '<div class="paso-titulo" style="margin-top:14px">🚛 Vehículo</div>' +
+      campo('VIN', 'VIN', 'maxlength="17" autocapitalize="characters" spellcheck="false"') +
+      '<label class="campo"><span>Modelo</span><select data-e="Modelo" id="eModelo"><option value="">—</option>' +
+        cacheDatos.modelos.map((m) => '<option' + (m.modelo === o.Modelo ? ' selected' : '') + '>' + esc(m.modelo) + '</option>').join('') +
+        (o.Modelo && !cacheDatos.modelos.some((m) => m.modelo === o.Modelo) ? '<option selected>' + esc(o.Modelo) + '</option>' : '') + '</select></label>' +
+      '<div class="dos">' + campo('Kilometraje', 'Kilometraje', 'inputmode="numeric"') + campo('Placas', 'Placas') + '</div>' +
+      '<div class="dos">' + campo('Color', 'Color') + campo('Anio_modelo', 'Año modelo', 'inputmode="numeric" maxlength="4"') + '</div>' +
+      campo('No_motor', 'No. de motor') +
+      '<label class="campo"><span>Tipo de carrocería</span>' + chips('TipoCarroceria', [o.Tipo_carroceria || ''], 'data-ecarro') + '</label>' +
+      barraNivel('Nivel_combustible', '⛽ Nivel de combustible', nivelActual(o.Nivel_combustible)) +
+      '<div id="cajaUrea"' + (sinU() ? ' hidden' : '') + '>' + barraNivel('Nivel_urea_pct', '💧 Nivel de urea', nivelActual(o.Nivel_urea_pct)) + '</div>' +
+      '<p class="nota" id="notaUrea"' + (sinU() ? '' : ' hidden') + '>💧 Urea: no aplica para este modelo (gas o gasolina).</p>' +
+      '<div class="paso-titulo" style="margin-top:14px">🔧 Servicio</div>' +
+      '<label class="campo"><span>Tipo de servicio (puedes marcar varios)</span>' + chips('TipoServicio', tipos, 'data-etipo') + '</label>' +
+      area('Falla_reportada', 'Falla reportada / solicitud del cliente') +
+      '<label class="campo"><span>Grupo / sistema</span>' + chips('GrupoSistema', grupos, 'data-egrupo') + '</label>' +
+      '<div class="dos"><label class="campo"><span>Promesa (fecha)</span><input type="date" id="ePromF" value="' + esc(aISO(o.Promesa_fecha)) + '"></label>' +
+        campo('Promesa_hora', 'Promesa (hora)', 'type="time"') + '</div>' +
+      '<div class="paso-titulo" style="margin-top:14px">📋 Inventario · toca para cambiar ✓ / ✗</div>' +
+      '<div class="opciones">' + puntos.map((x) => '<button type="button" class="opcion" data-einv="' + esc(x) + '" aria-pressed="' + (inv[x] !== false) + '">' + (inv[x] !== false ? '✓ ' : '✗ ') + esc(x) + '</button>').join('') + '</div>' +
+      area('Detalles_danios', 'Detalles / daños de la unidad') +
+      '<p class="error" id="errE" hidden></p>' +
+      '<div class="fila-botones"><button type="button" class="boton claro" id="cancelarE">Cancelar</button><button type="submit" class="boton primario" id="guardarE">Guardar cambios</button></div></form>';
+
+    const err = (t) => { $('errE').textContent = t; $('errE').hidden = !t; if (t) $('errE').scrollIntoView({ block: 'center' }); };
+    $('volverE').onclick = $('cancelarE').onclick = () => pantallaDetalle(numero);
+    prepararBarras(v, d, () => {});
+    $('eModelo').addEventListener('change', () => { const no = sinU(); $('cajaUrea').hidden = no; $('notaUrea').hidden = !no; });
+    const marcarUno = (attr, k) => v.querySelectorAll('[' + attr + ']').forEach((x) => { x.onclick = () => {
+      d[k] = x.getAttribute('aria-pressed') === 'true' ? '' : x.getAttribute(attr);
+      v.querySelectorAll('[' + attr + ']').forEach((y) => y.setAttribute('aria-pressed', y.getAttribute(attr) === d[k]));
+    }; });
+    const marcarVarios = (attr, arr) => v.querySelectorAll('[' + attr + ']').forEach((x) => { x.onclick = () => {
+      const val = x.getAttribute(attr); const i = arr.findIndex((y) => normal(y) === normal(val));
+      if (i >= 0) arr.splice(i, 1); else arr.push(val);
+      x.setAttribute('aria-pressed', i < 0);
+    }; });
+    marcarUno('data-ecarro', 'Tipo_carroceria');
+    marcarVarios('data-etipo', tipos); marcarVarios('data-egrupo', grupos);
+    v.querySelectorAll('[data-einv]').forEach((x) => { x.onclick = () => {
+      const p = x.dataset.einv; inv[p] = inv[p] === false;
+      x.setAttribute('aria-pressed', inv[p] !== false); x.textContent = (inv[p] !== false ? '✓ ' : '✗ ') + p;
+    }; });
+
+    $('formEditar').onsubmit = async (ev) => {
+      ev.preventDefault(); err('');
+      v.querySelectorAll('[data-e]').forEach((el) => { d[el.dataset.e] = el.value.trim(); });
+      d.VIN = String(d.VIN || '').toUpperCase().replace(/\s/g, '');
+      d.RFC = String(d.RFC || '').toUpperCase().replace(/\s/g, '');
+      d.Kilometraje = String(d.Kilometraje || '').replace(/[,\s]/g, '');
+      d.Promesa_fecha = deISO($('ePromF').value);
+      if (d.VIN && !vinValido(d.VIN)) return err('Revisa el VIN: 17 caracteres, sin I, O ni Q, y el 9.º número o X.');
+      if (d.Kilometraje && !/^\d+$/.test(d.Kilometraje)) return err('El kilometraje debe llevar solo números.');
+      if (d.CP_fiscal && !/^\d{5}$/.test(d.CP_fiscal)) return err('El código postal fiscal debe tener 5 números.');
+      if (d.Correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.Correo)) return err('Revisa el correo.');
+      if (!tipos.length) return err('Deja al menos un tipo de servicio.');
+      if (sinU()) d.Nivel_urea_pct = 'No aplica';
+      d.Grupo_sistema = grupos.join(', ');
+      // Solo se mandan los datos que cambiaron
+      const datos = {};
+      Object.keys(d).forEach((k) => { if (String(d[k] == null ? '' : d[k]) !== String(o[k] == null ? '' : o[k])) datos[k] = d[k]; });
+      if (datos.Promesa_fecha !== undefined && aISO(o.Promesa_fecha) === $('ePromF').value) delete datos.Promesa_fecha;
+      const cambiaTipos = tipos.map(normal).sort().join('|') !== tipos0.map(normal).sort().join('|');
+      const cambiaInv = puntos.some((x) => (inv[x] !== false) !== (inv0[x] !== false));
+      if (!Object.keys(datos).length && !cambiaTipos && !cambiaInv) return err('No cambiaste nada.');
+      const b = $('guardarE'); b.disabled = true; b.textContent = 'Guardando…';
+      try {
+        const res = await Api.llamar('actualizarOrden', { orden: numero, datos: datos, tipos: cambiaTipos ? tipos : undefined,
+          inventario: cambiaInv ? puntos.map((x) => ({ punto: x, estado: inv[x] !== false })) : undefined });
+        aviso('✏️ ' + (res.cambios || 0) + ' cambio(s) guardado(s)' + (soyGerente ? '' : ' · se avisó al gerente'));
+        pantallaDetalle(numero);
+      } catch (e) { err(e.message); b.disabled = false; b.textContent = 'Guardar cambios'; }
+    };
+    window.scrollTo(0, 0);
   }
 
   // ---------------------------------------------------------------- 9b-2: seguimiento, garantía, factura, entrega y portal
@@ -821,18 +939,18 @@
 
     // 🛡 2. Garantía
     const historial = gars.length ? '<div class="paso-titulo" style="margin-top:10px">Historial</div>' + gars.slice().reverse().map((g) =>
-      '<p style="margin:4px 0;font-size:14px"><b>' + esc(g.estatus) + '</b> · ' + esc(g.fecha) + (g.folio ? ' · folio ' + esc(g.folio) : '') +
-      (g.vinOtro ? '<br><span class="nota">Otro camión: VIN ' + esc(g.vinOtro) + ' · motor ' + esc(g.motorOtro) + ' · pedido ' + esc(g.pedido) + '</span>' : '') +
+      '<p style="margin:4px 0;font-size:14px"><b>' + esc(g.estatus) + '</b> · ' + esc(g.fecha) + (g.folio ? ' · folio ' + esc(g.folio) : '') + (g.pedido ? ' · pedido ' + esc(g.pedido) : '') +
+      (g.vinOtro ? '<br><span class="nota">Otro camión: VIN ' + esc(g.vinOtro) + ' · motor ' + esc(g.motorOtro) + '</span>' : '') +
       (g.notas ? '<br><span class="nota">' + esc(g.notas) + '</span>' : '') + '</p>').join('') : '';
     if (esGarantia || editar) {
       html += caja('secGar', '🛡 Garantía' + (ultG.estatus ? ' · ' + esc(ultG.estatus) : ''), esGarantia && !entregada, (editar && !entregada ?
         (esGarantia ? '' : '<p class="nota">Esta orden no está marcada como garantía. Llénalo solo si lleva garantía.</p>') +
         '<label class="campo"><span>Folio de garantía</span><input id="gaFolio" value="' + esc(ultG.folio || '') + '" placeholder="Si aún no hay folio, déjalo vacío"></label>' +
         '<label class="campo"><span>Estatus de la garantía</span><select id="gaEst">' + opcionesSelect(garL, '', 'Elige…') + '</select></label>' +
-        '<div id="gaOtro" hidden><p class="nota">Datos del camión del que se tomó la refacción:</p>' +
+        '<label class="campo"><span>No. de pedido de la refacción (opcional)</span><input id="gaPedido" value="' + esc(ultG.pedido || '') + '" placeholder="Pedido de la refacción de garantía"></label>' +
+        '<div id="gaOtro" hidden><p class="nota">Datos del camión del que se tomó la refacción (aquí el No. de pedido es obligatorio):</p>' +
         '<label class="campo"><span>VIN del otro camión</span><input id="gaVin" maxlength="17" style="text-transform:uppercase"></label>' +
-        '<label class="campo"><span>No. de motor</span><input id="gaMotor"></label>' +
-        '<label class="campo"><span>No. de pedido</span><input id="gaPedido"></label></div>' +
+        '<label class="campo"><span>No. de motor</span><input id="gaMotor"></label></div>' +
         '<label class="campo"><span>Notas</span><input id="gaNotas"></label>' +
         '<p class="error" id="gaErr" hidden></p><button class="boton primario" id="gaGuardar">Guardar estatus de garantía</button>' : '') +
         (historial || (editar ? '' : '<p class="nota">Sin movimientos de garantía.</p>')));
@@ -933,7 +1051,7 @@
         if (otro && (!vin || !$('gaMotor').value.trim() || !$('gaPedido').value.trim())) throw new Error('Captura VIN, número de motor y número de pedido del otro camión.');
         if (otro && !vinValido(vin)) throw new Error('El VIN del otro camión no es válido (17 caracteres, sin I, O ni Q).');
         await Api.llamar('guardarGarantia', { orden: numero, folio: $('gaFolio').value.trim(), estatus: $('gaEst').value,
-          vinOtro: otro ? vin : '', motorOtro: otro ? $('gaMotor').value.trim() : '', pedido: otro ? $('gaPedido').value.trim() : '', notas: $('gaNotas').value.trim() });
+          vinOtro: otro ? vin : '', motorOtro: otro ? $('gaMotor').value.trim() : '', pedido: $('gaPedido').value.trim(), notas: $('gaNotas').value.trim() });
         recargar('🛡 Garantía guardada');
       });
     }

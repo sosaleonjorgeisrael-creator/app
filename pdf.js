@@ -118,8 +118,8 @@ window.PDFOrden = (function () {
     if (gar.length) {
       const g = gar[gar.length - 1];
       titulo('GARANTÍA');
-      fila([['Folio', g.folio, 1], ['Estatus de la garantía', g.estatus, 1.6], ['Fecha', g.fecha, 1]]);
-      if (g.vinOtro) fila([['Refacción de otro camión · VIN', g.vinOtro, 2], ['No. de motor', g.motorOtro, 1.2], ['No. de pedido', g.pedido, 1]]);
+      fila([['Folio', g.folio, 1], ['Estatus de la garantía', g.estatus, 1.6], ['No. de pedido', g.pedido, 1], ['Fecha', g.fecha, 1]]);
+      if (g.vinOtro) fila([['Refacción de otro camión · VIN', g.vinOtro, 2], ['No. de motor', g.motorOtro, 1.2]]);
     }
 
     // 7. Datos para factura

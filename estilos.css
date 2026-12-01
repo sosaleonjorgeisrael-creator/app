@@ -187,3 +187,14 @@ body.modo-tv .tb-orden b, body.modo-tv .tb-fila b { font-size: 22px; }
 .tb-rank { padding: 8px 0; border-bottom: 1px solid var(--borde); }
 .tb-dinero { color: var(--verde); white-space: nowrap; }
 body.modo-tv .tb-dinero { font-size: 24px; }
+
+/* Modo TV: cada lista cabe en la pantalla y se desplaza sola si es más larga */
+body.modo-tv .tb-columnas { grid-template-rows: 100%; overflow: hidden; }
+body.modo-tv .tb-columnas > section, body.modo-tv .tb-pila { height: 100%; min-height: 0; }
+body.modo-tv .tb-pila { display: flex; flex-direction: column; }
+body.modo-tv .tb-pila > section { flex: 1 1 0; min-height: 0; }
+body.modo-tv .tb-columnas section.tarjeta { display: flex; flex-direction: column; overflow: hidden; }
+body.modo-tv .tb-desliza { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+body.modo-tv .tb-desliza.se-mueve { -webkit-mask-image: linear-gradient(to bottom, #000 88%, transparent); mask-image: linear-gradient(to bottom, #000 88%, transparent); }
+.tb-reinicio { animation: tbAparece .6s ease; }
+@keyframes tbAparece { from { opacity: 0; } to { opacity: 1; } }

@@ -1773,10 +1773,7 @@
     };
     let cuerpo;
     if (!pedidos.length) cuerpo = '<p class="nota">No hay pedidos pendientes. 🟢</p>';
-    else if (pedidos.length <= 8) cuerpo = '<div class="paso-titulo">Del de más tiempo al de menos</div>' + pedidos.map(fila).join('');
-    else cuerpo = '<div class="paso-titulo">⏳ Los de más tiempo</div>' + pedidos.slice(0, 4).map(fila).join('') +
-      '<p class="nota" style="text-align:center">… ' + (pedidos.length - 8) + ' pedidos más …</p>' +
-      '<div class="paso-titulo">🆕 Los más recientes</div>' + pedidos.slice(-4).map(fila).join('');
+    else cuerpo = '<div class="paso-titulo">Del de más tiempo al de menos</div>' + pedidos.map(fila).join('');
     return '<section class="tarjeta"><h2>⏳ Pedidos pendientes' + (pedidos.length ? ' · ' + pedidos.length : '') + '</h2>' + cuerpo + '</section>';
   }
 
@@ -1821,6 +1818,7 @@
     const vencidas = ordenes.filter((o) => o.vencida).length;
     const enTV = document.body.classList.contains('modo-tv');
     const cifra = (n, t, clase) => '<div class="tb-cifra ' + (clase || '') + '"><b>' + n + '</b><span>' + t + '</span></div>';
+    const posiciones = [...document.querySelectorAll('.tb-desliza')].map((e) => e.scrollTop);
     v.innerHTML = '<div class="tb-cabeza"><div><h2 style="margin:0">📺 Tablero del taller</h2><span class="nota">Actualizado ' + esc(r.hora || '') + ' · se actualiza solo cada minuto</span></div>' +
         '<div class="tb-reloj" id="tbReloj"></div></div>' +
       '<div class="tb-cifras">' + cifra(ordenes.length, 'órdenes abiertas') + cifra(trabajando.length, 'trabajando ahora', 'verde') +
@@ -1857,7 +1855,56 @@
       pantallaTablero(true);
     };
     if ($('tbSalir')) $('tbSalir').onclick = () => { salirModoTV(); pantallaTablero(true); };
+    // Cada tarjeta: el título queda fijo y su lista va en una caja que se desplaza sola en la TV
+    v.querySelectorAll('.tb-columnas section.tarjeta').forEach((sec) => {
+      const caja = document.createElement('div'); caja.className = 'tb-desliza';
+      [...sec.children].filter((c) => c.tagName !== 'H2').forEach((c) => caja.appendChild(c));
+      sec.appendChild(caja);
+    });
+    deslizarListas(posiciones);
   }
+
+  // ---------------------------------------------------------------- 9d: listas que se mueven solas en la TV
+  let animTablero = null;
+  function deslizarListas(posiciones) {
+    if (animTablero) cancelAnimationFrame(animTablero);
+    animTablero = null;
+    const col = document.querySelector('.tb-columnas');
+    if (!col) return;
+    const tv = document.body.classList.contains('modo-tv') && window.innerWidth >= 900;
+    col.style.height = tv ? Math.max(320, window.innerHeight - col.getBoundingClientRect().top - 16) + 'px' : '';
+    if (!tv) return;
+    const VEL = 26, PAUSA = 4000;   // píxeles por segundo y pausa arriba/abajo
+    const ahora0 = performance.now();
+    const listas = [...document.querySelectorAll('.tb-desliza')].map((el, i) => {
+      const pos = (posiciones || [])[i] || 0;
+      el.scrollTop = pos;
+      return { el: el, pos: pos, espera: pos ? 0 : ahora0 + PAUSA, alFinal: false };
+    });
+    let antes = ahora0;
+    const paso = (t) => {
+      if (!document.body.classList.contains('modo-tv') || actual !== 'tablero') { animTablero = null; return; }
+      const dt = Math.min(0.2, (t - antes) / 1000); antes = t;
+      listas.forEach((x) => {
+        const max = x.el.scrollHeight - x.el.clientHeight;
+        if (max <= 2) { x.el.scrollTop = 0; x.pos = 0; x.el.classList.remove('se-mueve'); return; }
+        x.el.classList.add('se-mueve');
+        if (t < x.espera) return;
+        if (x.alFinal) {   // regresa al principio con un desvanecido
+          x.pos = 0; x.el.scrollTop = 0; x.alFinal = false; x.espera = t + PAUSA;
+          x.el.classList.remove('tb-reinicio'); void x.el.offsetWidth; x.el.classList.add('tb-reinicio');
+          return;
+        }
+        x.pos = Math.min(max, x.pos + VEL * dt); x.el.scrollTop = x.pos;
+        if (x.pos >= max) { x.alFinal = true; x.espera = t + PAUSA; }
+      });
+      animTablero = requestAnimationFrame(paso);
+    };
+    animTablero = requestAnimationFrame(paso);
+  }
+  window.addEventListener('resize', () => {
+    if (actual === 'tablero') deslizarListas([...document.querySelectorAll('.tb-desliza')].map((e) => e.scrollTop));
+  });
 
   const PANTALLAS = { trabajos: pantallaTrabajos, ordenes: pantallaOrdenes, asignar: pantallaAsignar, almacen: pantallaAlmacen, tablero: () => pantallaTablero(false) };
 

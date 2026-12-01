@@ -135,3 +135,7 @@ select:disabled { background: #F1F3F6; color: var(--texto-2); }
 .nivel-marcas { display: flex; justify-content: space-between; font-size: 12px; color: var(--texto-2); margin-top: 4px; }
 .nivel-marcas i { font-style: normal; }
 .apoyo { background: var(--azul-claro); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; }
+/* Refacciones de la orden */
+.ref-fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--borde); }
+.ref-acciones { display: flex; gap: 6px; align-items: center; flex: none; }
+.ref-acciones select { width: auto; font-size: 14px; padding: 6px 8px; }

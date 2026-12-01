@@ -206,7 +206,7 @@
   // ---------------------------------------------------------------- 9b: órdenes (asesor)
   const cacheDatos = {};
   async function datosBase() {
-    if (!cacheDatos.listas) { const rl = await Api.llamar('listas'); cacheDatos.listas = rl.listas; cacheDatos.sinUrea = rl.sinUrea; }
+    if (!cacheDatos.listas) { const rl = await Api.llamar('listas'); cacheDatos.listas = rl.listas; cacheDatos.sinUrea = rl.sinUrea; cacheDatos.tarifaMO = rl.tarifaMO; }
     if (!cacheDatos.modelos) cacheDatos.modelos = (await Api.llamar('modelos')).modelos;
     if (!cacheDatos.vins && !cacheDatos.cargandoVins) {
       cacheDatos.cargandoVins = true;
@@ -766,10 +766,155 @@
         }
       };
     };
-    $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones, garantias: r.garantias }, $('pdfDetalle'));
+    $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones, garantias: r.garantias, refacciones: r.refacciones }, $('pdfDetalle'));
     pintarSecciones(numero, r, OFICINA.indexOf(normal(Api.sesion().usuario.rol)) >= 0);
     if (puedeEditar) $('editarOrden').onclick = () => pantallaEditarOrden(numero, r);
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
+  }
+
+  // ---------------------------------------------------------------- D: refacciones de la orden (cotización y pedidos)
+  let abrirSeccion = null;   // sección del detalle que se abre al volver a pintar (ej. después de guardar)
+  const ESTATUS_REF = ['Por pedir', 'Pedida', 'Recibida', 'Instalada', 'Cancelada'];
+  const pesos = (n) => '$' + (Number(n) || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const claseRef = (e) => ({ 'por pedir': 'pendiente', pedida: 'pausa', recibida: 'proceso', instalada: 'terminada', cancelada: 'vencida' }[normal(e)] || 'pendiente');
+
+  function seccionRefacciones(r, editar) {
+    const o = r.orden, lista = r.refacciones || [];
+    const refa = lista.filter((x) => x.tipo !== 'Mano de obra'), mo = lista.filter((x) => x.tipo === 'Mano de obra');
+    const totRef = refa.filter((x) => normal(x.estatus) !== 'cancelada').reduce((s, x) => s + x.total, 0);
+    const tarifa = Number(cacheDatos.tarifaMO) || 0;
+    const porPedir = refa.filter((x) => normal(x.estatus) === 'por pedir').length;
+    const cuenta = {};
+    refa.forEach((x) => { cuenta[x.estatus] = (cuenta[x.estatus] || 0) + 1; });
+    const titulo = '📦 Refacciones' + (refa.length ? ' · ' + refa.length + (porPedir ? ' · ' + porPedir + ' por pedir' : '') : '');
+    let h = '';
+    if (o.Cotizacion_info || o.Cotizacion_total) h += '<div class="unidad" style="margin-bottom:10px">📎 Cotización ' + esc(o.Cotizacion_info || '') + (o.Cotizacion_total ? ' · total ' + pesos(o.Cotizacion_total) : '') + '</div>';
+    if (refa.length) {
+      h += '<p class="nota" style="margin:0 0 6px">' + Object.keys(cuenta).map((k) => esc(k) + ': ' + cuenta[k]).join(' · ') + ' · refacciones ' + pesos(totRef) + ' sin IVA</p>';
+      h += refa.map((x) => '<div class="ref-fila"><div><b>' + esc(x.noParte || '—') + '</b> · ' + esc(x.descripcion) +
+        '<br><span class="nota">' + x.cantidad + ' ' + esc(x.unidad) + ' × ' + pesos(x.precio) + ' = ' + pesos(x.total) + (x.noPedido ? ' · pedido ' + esc(x.noPedido) : '') + '</span></div>' +
+        (editar ? '<div class="ref-acciones"><select data-refest="' + esc(x.id) + '">' + ESTATUS_REF.map((e) => '<option' + (normal(e) === normal(x.estatus) ? ' selected' : '') + '>' + e + '</option>').join('') + '</select>' +
+          (normal(x.estatus) !== 'instalada' ? '<button type="button" class="boton-texto" data-refquitar="' + esc(x.id) + '" aria-label="Quitar">✕</button>' : '') + '</div>'
+          : '<span class="chip ' + claseRef(x.estatus) + '">' + esc(x.estatus) + '</span>') + '</div>').join('');
+    } else h += '<p class="nota">Todavía no hay refacciones cargadas.</p>';
+    if (mo.length) {
+      h += '<div class="paso-titulo" style="margin-top:12px">Mano de obra cotizada</div>' + mo.map((x) => '<p style="margin:4px 0">' + x.cantidad + ' h × ' + pesos(x.precio) + ' = <b>' + pesos(x.total) + '</b>' +
+        (tarifa && Math.abs(x.precio - tarifa) > 0.01 ? ' <span class="chip pausa">⚠ tarifa en Config ' + pesos(tarifa) + '</span>' : '') +
+        (editar ? ' <button type="button" class="boton-texto" data-refquitar="' + esc(x.id) + '">✕</button>' : '') + '</p>').join('');
+    }
+    if (editar) {
+      if (porPedir) h += '<div class="apoyo" style="margin-top:12px"><div class="paso-titulo">Pedido</div><p class="nota" style="margin-top:2px">Marca las ' + porPedir + ' refacciones "Por pedir" como Pedidas con su número de pedido.</p>' +
+        '<div style="display:flex;gap:8px"><input id="refPedido" placeholder="No. de pedido ELAM"><button type="button" class="boton primario" style="width:auto;padding:8px 14px" id="refPedir">Marcar</button></div></div>';
+      h += '<input type="file" id="archivoCot" accept=".xlsx,.xlsm,.xls,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
+        '<p class="error" id="refErr" hidden></p>' +
+        '<div class="fila-botones"><button type="button" class="boton claro" id="btnCot">📎 Cargar cotización</button><button type="button" class="boton claro" id="btnRefMano">＋ A mano</button></div>' +
+        '<p class="nota">La cotización (Excel de ELAM) se lee aquí en el teléfono; el archivo no se sube.</p>';
+    }
+    return '<details class="tarjeta seccion" id="secRef"><summary><h2 style="display:inline">' + titulo + '</h2></summary>' + h + '</details>';
+  }
+
+  function conectarRefacciones(numero, r, editar) {
+    if (!editar || !$('secRef')) return;
+    const o = r.orden;
+    const err = (t) => { const e = $('refErr'); if (e) { e.textContent = t || ''; e.hidden = !t; } };
+    const recargar = (msg) => { if (msg) aviso(msg); abrirSeccion = 'secRef'; pantallaDetalle(numero); };
+    const cambiar = async (datos, msg) => {
+      try { await Api.llamar('actualizarRefaccion', Object.assign({ orden: numero }, datos)); recargar(msg); } catch (e) { err(e.message); }
+    };
+    document.querySelectorAll('[data-refest]').forEach((s) => { s.onchange = () => cambiar({ id: s.dataset.refest, estatus: s.value }, '📦 ' + s.value); });
+    document.querySelectorAll('[data-refquitar]').forEach((b) => { b.onclick = () => {
+      abrirHoja('¿Quitar este renglón?', '<p class="nota">Se quita de la orden (no afecta la cotización original).</p>' +
+        '<button class="boton" style="background:var(--rojo);color:#fff" id="siQuitar">Sí, quitar</button><button class="boton" style="background:transparent" id="noQuitar">Cancelar</button>');
+      $('noQuitar').onclick = cerrarHoja;
+      $('siQuitar').onclick = () => { cerrarHoja(); cambiar({ id: b.dataset.refquitar, quitar: true }, 'Renglón quitado'); };
+    }; });
+    if ($('refPedir')) $('refPedir').onclick = () => {
+      const n = $('refPedido').value.trim();
+      if (!n) return err('Escribe el número de pedido.');
+      const ids = (r.refacciones || []).filter((x) => x.tipo !== 'Mano de obra' && normal(x.estatus) === 'por pedir').map((x) => x.id);
+      $('refPedir').disabled = true;
+      cambiar({ ids: ids, estatus: 'Pedida', noPedido: n }, '📦 ' + ids.length + ' refacciones pedidas · pedido ' + n);
+    };
+
+    // Agregar a mano
+    $('btnRefMano').onclick = () => {
+      abrirHoja('＋ Refacción a mano',
+        '<label class="campo"><span>No. de parte</span><input id="rmParte" autocapitalize="characters"></label>' +
+        '<label class="campo"><span>Descripción</span><input id="rmDesc"></label>' +
+        '<div class="dos"><label class="campo"><span>Cantidad</span><input id="rmCant" inputmode="decimal" value="1"></label><label class="campo"><span>Unidad</span><input id="rmUd" placeholder="Pz, L, kg"></label></div>' +
+        '<label class="campo"><span>Precio unitario sin IVA (opcional)</span><input id="rmPrecio" inputmode="decimal"></label>' +
+        '<p class="error" id="rmErr" hidden></p><button class="boton primario" id="rmGuardar">Agregar</button><button class="boton" style="background:transparent" id="rmCancelar">Cancelar</button>');
+      $('rmCancelar').onclick = cerrarHoja;
+      $('rmGuardar').onclick = async () => {
+        const e = (t) => { $('rmErr').textContent = t; $('rmErr').hidden = !t; };
+        const parte = $('rmParte').value.trim(), desc = $('rmDesc').value.trim();
+        const cant = Number($('rmCant').value.replace(',', '.')), precio = Number(($('rmPrecio').value || '0').replace(/[$,\s]/g, ''));
+        if (!parte && !desc) return e('Escribe el número de parte o la descripción.');
+        if (!(cant > 0)) return e('La cantidad debe ser mayor que 0.');
+        if (!(precio >= 0)) return e('Revisa el precio.');
+        $('rmGuardar').disabled = true; $('rmGuardar').textContent = 'Guardando…';
+        try {
+          await Api.llamar('guardarRefacciones', { orden: numero, renglones: [{ tipo: 'Refacción', noParte: parte, descripcion: desc, cantidad: cant, unidad: $('rmUd').value.trim(), precio: precio, origen: 'Manual' }] });
+          cerrarHoja(); recargar('📦 Refacción agregada');
+        } catch (x) { e(x.message); $('rmGuardar').disabled = false; $('rmGuardar').textContent = 'Agregar'; }
+      };
+    };
+
+    // Cargar cotización (Excel de ELAM)
+    $('btnCot').onclick = () => $('archivoCot').click();
+    $('archivoCot').onchange = async () => {
+      const f = $('archivoCot').files[0];
+      $('archivoCot').value = '';
+      if (!f) return;
+      err(''); $('btnCot').disabled = true; $('btnCot').textContent = 'Leyendo…';
+      let c;
+      try { c = await window.Cotizacion.leer(f); } catch (e) { err(e.message); $('btnCot').disabled = false; $('btnCot').textContent = '📎 Cargar cotización'; return; }
+      $('btnCot').disabled = false; $('btnCot').textContent = '📎 Cargar cotización';
+      revisarCotizacion(numero, o, c, recargar);
+    };
+  }
+
+  /** Muestra lo que se leyó de la cotización para revisarlo antes de guardarlo. */
+  function revisarCotizacion(numero, o, c, recargar) {
+    const tarifa = Number(cacheDatos.tarifaMO) || 0;
+    const vinOk = !c.vin || !o.VIN || c.vin === String(o.VIN).toUpperCase();
+    const cuadra = c.subtotal == null || Math.abs(c.subtotal - c.sumaRenglones) < 1;
+    const filasH = c.renglones.map((x, i) => '<div class="ref-fila" style="align-items:flex-start"><label style="display:flex;gap:8px;align-items:flex-start;flex:1">' +
+      '<input type="checkbox" data-cotsel="' + i + '" checked style="width:22px;height:22px;margin-top:2px"><span>' + (x.tipo === 'Mano de obra' ? '🛠 ' : '') + '<b>' + esc(x.noParte) + '</b> · ' + esc(x.descripcion) +
+      '<br><span class="nota">' + pesos(x.precio) + ' c/u · total ' + pesos(x.total) + (x.tipo === 'Mano de obra' && tarifa && Math.abs(x.precio - tarifa) > 0.01 ? ' · ⚠ tarifa Config ' + pesos(tarifa) : '') + '</span></span></label>' +
+      '<div class="dos" style="width:130px;gap:4px"><input data-cotcant="' + i + '" value="' + esc(x.cantidad) + '" inputmode="decimal" style="padding:6px;font-size:15px" aria-label="Cantidad">' +
+      '<input data-cotud="' + i + '" value="' + esc(x.unidad) + '" style="padding:6px;font-size:15px" aria-label="Unidad"></div></div>').join('');
+    abrirHoja('📎 Revisa la cotización',
+      '<div class="unidad" style="margin-bottom:8px">' + (c.fecha ? 'Fecha ' + esc(c.fecha) + ' · ' : '') + (c.folio ? 'Folio ' + esc(c.folio) + ' · ' : '') + esc(c.tipo || '') +
+        (c.nota ? '<br>' + esc(c.nota) : '') + '</div>' +
+      (vinOk ? (c.vin ? '<p class="vin-ok">✔ El VIN de la cotización coincide con la orden</p>' : '')
+        : '<p class="vin-mal">⚠️ El VIN de la cotización (' + esc(c.vin) + ') NO es el de la orden (' + esc(o.VIN) + '). Revisa que sea la cotización correcta.</p>') +
+      '<p class="nota">Corrige la cantidad o la unidad si viene mal (ej. el aceite en litros). Desmarca lo que no quieras cargar.</p>' +
+      '<div style="max-height:46vh;overflow:auto">' + filasH + '</div>' +
+      '<p class="nota" style="margin-top:8px">Suma ' + pesos(c.sumaRenglones) + (c.subtotal != null ? ' · subtotal de la cotización ' + pesos(c.subtotal) + (cuadra ? ' ✔ cuadra' : ' ⚠ NO cuadra') : '') +
+        (c.total != null ? ' · total con IVA ' + pesos(c.total) : '') + '</p>' +
+      '<p class="error" id="cotErr" hidden></p>' +
+      '<button class="boton primario" id="cotGuardar">Guardar en ' + esc(numero) + '</button><button class="boton" style="background:transparent" id="cotCancelar">Cancelar</button>');
+    $('cotCancelar').onclick = cerrarHoja;
+    $('cotGuardar').onclick = async () => {
+      const e = (t) => { $('cotErr').textContent = t; $('cotErr').hidden = !t; };
+      const renglones = [];
+      for (let i = 0; i < c.renglones.length; i++) {
+        if (!document.querySelector('[data-cotsel="' + i + '"]').checked) continue;
+        const cant = Number(String(document.querySelector('[data-cotcant="' + i + '"]').value).replace(',', '.'));
+        if (!(cant > 0)) return e('Revisa la cantidad del renglón ' + (i + 1) + '.');
+        const x = c.renglones[i];
+        renglones.push(Object.assign({}, x, { cantidad: cant, unidad: document.querySelector('[data-cotud="' + i + '"]').value.trim(),
+          total: cant === x.cantidad ? x.total : Math.round(cant * x.precio * 100) / 100 }));
+      }
+      if (!renglones.length) return e('Marca al menos un renglón.');
+      $('cotGuardar').disabled = true; $('cotGuardar').textContent = 'Guardando…';
+      try {
+        await Api.llamar('guardarRefacciones', { orden: numero, renglones: renglones,
+          cotizacion: { folio: c.folio, fecha: c.fecha, tipo: c.tipo, nota: c.nota, vin: c.vin, subtotal: c.subtotal, iva: c.iva, total: c.total } });
+        cerrarHoja(); recargar('📦 ' + renglones.length + ' renglones cargados de la cotización');
+      } catch (x) { e(x.message); $('cotGuardar').disabled = false; $('cotGuardar').textContent = 'Guardar en ' + numero; }
+    };
   }
 
   // ---------------------------------------------------------------- E: modificar cualquier dato de la orden (se avisa al gerente)
@@ -956,6 +1101,9 @@
         (historial || (editar ? '' : '<p class="nota">Sin movimientos de garantía.</p>')));
     }
 
+    // 📦 Refacciones de la orden (cotización y pedidos)
+    html += seccionRefacciones(r, editar && (!entregada || normal(Api.sesion().usuario.rol) === 'gerente de servicio'));
+
     // 💳 3. Datos para factura
     html += caja('secFac', '💳 Datos para factura', false, campoLectura('Razón social', o.Razon_social) + campoLectura('RFC', o.RFC) +
       campoLectura('Régimen fiscal', o.Regimen_fiscal) + campoLectura('C.P. fiscal', o.CP_fiscal) +
@@ -1018,6 +1166,9 @@
     }
     cont.innerHTML = html;
     conectarSecciones(numero, r, editar, pendienteDe);
+    conectarRefacciones(numero, r, editar && (!entregada || normal(Api.sesion().usuario.rol) === 'gerente de servicio'));
+    if (abrirSeccion && $(abrirSeccion)) { $(abrirSeccion).open = true; $(abrirSeccion).scrollIntoView({ block: 'start' }); }
+    abrirSeccion = null;
   }
 
   function conectarSecciones(numero, r, editar, pendienteDe) {

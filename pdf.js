@@ -103,6 +103,13 @@ window.PDFOrden = (function () {
       });
     }
 
+    // Refacciones de la orden (sin precios; los precios están en la cotización)
+    const refs = (datos.refacciones || []).filter((x) => x.tipo !== 'Mano de obra' && !/cancelada/i.test(x.estatus || ''));
+    if (refs.length) {
+      titulo('REFACCIONES');
+      refs.forEach((x) => fila([['No. de parte', x.noParte || '', 1.3], ['Descripción', x.descripcion || '', 3], ['Cant.', String(x.cantidad) + ' ' + (x.unidad || ''), 0.8], ['Pedido', x.noPedido || '', 1]]));
+    }
+
     // Inventario en 3 columnas
     const inv = datos.inventario || [];
     if (inv.length) {

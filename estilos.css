@@ -198,3 +198,8 @@ body.modo-tv .tb-desliza { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 body.modo-tv .tb-desliza.se-mueve { -webkit-mask-image: linear-gradient(to bottom, #000 88%, transparent); mask-image: linear-gradient(to bottom, #000 88%, transparent); }
 .tb-reinicio { animation: tbAparece .6s ease; }
 @keyframes tbAparece { from { opacity: 0; } to { opacity: 1; } }
+.tb-ingresos { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 14px; }
+.tb-ingresos td { padding: 3px 6px; border-bottom: 1px solid var(--borde); }
+.tb-ingresos td:last-child { text-align: right; white-space: nowrap; }
+.tb-ingresos tr.total td { font-weight: 700; border-bottom: 0; }
+body.modo-tv .tb-ingresos { font-size: 18px; }

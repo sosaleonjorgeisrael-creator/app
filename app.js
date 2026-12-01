@@ -1777,26 +1777,31 @@
     return '<section class="tarjeta"><h2>⏳ Pedidos pendientes' + (pedidos.length ? ' · ' + pedidos.length : '') + '</h2>' + cuerpo + '</section>';
   }
 
-  /** 🏆 Quién lleva más generado: mano de obra = horas estándar terminadas × tarifa (mes en curso, y lo de hoy). */
+  /** 💰 Ingresos por mecánico (mes en curso): insumos, refacciones y mano de obra, cuadrando con la cotización. */
   function seccionRanking(rk) {
     if (!rk || !(rk.mes || []).length) return '';
     const hoy = {};
     (rk.hoy || []).forEach((x) => { hoy[normal(x.mecanico)] = x; });
-    const max = Math.max(1, ...rk.mes.map((x) => x.generado || x.horasStd));
     const medalla = ['🥇', '🥈', '🥉'];
     const dinero = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-MX');
-    return '<section class="tarjeta"><h2>🏆 Quién lleva más generado</h2>' +
-      '<p class="nota" style="margin-top:-6px">Mano de obra del mes ' + esc(rk.nombreMes || '') + ' (horas estándar terminadas × ' + dinero(rk.tarifa) + '/h)</p>' +
+    const tabla = (x, extra) => '<table class="tb-ingresos"><tbody>' +
+      '<tr><td>🧴 Insumos</td><td>' + dinero(x.insumos) + '</td></tr>' +
+      '<tr><td>🔩 Refacciones</td><td>' + dinero(x.refacciones) + '</td></tr>' +
+      '<tr><td>🛠 Mano de obra</td><td>' + dinero(x.manoObra) + '</td></tr>' +
+      '<tr class="total"><td>Total' + (extra || '') + '</td><td>' + dinero(x.generado) + '</td></tr></tbody></table>';
+    const t = rk.totalMes || {};
+    return '<section class="tarjeta"><h2>💰 Ingresos</h2>' +
+      '<p class="nota" style="margin-top:-6px">Mes ' + esc(rk.nombreMes || '') + ' · según la cotización de cada orden, repartida por las horas que trabajó cada mecánico (sin IVA)</p>' +
       rk.mes.map((x, i) => {
         const h = hoy[normal(x.mecanico)] || {};
-        const valor = rk.tarifa ? x.generado : x.horasStd;
-        return '<div class="tb-rank"><div class="tb-fila" style="border:0;padding:0"><b>' + (x.horasStd > 0 ? (medalla[i] || (i + 1) + '.') : '·') + ' ' + esc(x.mecanico) + '</b>' +
-          '<b class="tb-dinero">' + (rk.tarifa ? dinero(x.generado) : x.horasStd + ' h') + '</b></div>' +
-          '<div class="barra-avance"><i style="width:' + Math.round(valor / max * 100) + '%"></i></div>' +
-          '<div class="nota">' + x.horasStd + ' h estándar · ' + x.operaciones + ' operaciones' + (x.eficiencia != null ? ' · eficiencia ' + x.eficiencia + ' %' : '') +
-          ' · hoy ' + (rk.tarifa ? dinero(h.generado) : (h.horasStd || 0) + ' h') + '</div></div>';
+        return '<div class="tb-rank"><div class="tb-fila" style="border:0;padding:0"><b>' + (x.generado > 0 ? (medalla[i] || (i + 1) + '.') : '·') + ' ' + esc(x.mecanico) + '</b>' +
+          '<b class="tb-dinero">' + dinero(x.generado) + '</b></div>' +
+          tabla(x) +
+          '<div class="nota">' + x.horasStd + ' h estándar · ' + x.operaciones + ' operaciones · ' + x.ordenes + (x.ordenes === 1 ? ' orden' : ' órdenes') +
+          (x.eficiencia != null ? ' · eficiencia ' + x.eficiencia + ' %' : '') + ' · hoy ' + dinero(h.generado) + '</div></div>';
       }).join('') +
-      (!rk.tarifa ? '<p class="nota">⚠ Falta la tarifa en Config (tarifa_mo_hora): se muestran horas.</p>' : '') + '</section>';
+      '<div class="tb-rank"><b>Total del taller</b>' + tabla(t) + '</div>' +
+      (!rk.tarifa ? '<p class="nota">⚠ Falta la tarifa en Config (tarifa_mo_hora) para la mano de obra de las órdenes sin cotización.</p>' : '') + '</section>';
   }
 
   async function pantallaTablero(soloRefrescar) {

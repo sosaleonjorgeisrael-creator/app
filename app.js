@@ -269,7 +269,7 @@
   async function pantallaOrdenes() {
     const v = $('vista');
     const s = Api.sesion();
-    const puedeCrear = ['asesor', 'coordinador', 'gerente de servicio'].indexOf(normal(s.usuario.rol)) >= 0;
+    const puedeCrear = OFICINA.indexOf(normal(s.usuario.rol)) >= 0;   // asesor, coordinador, jefe de taller y gerente
     v.innerHTML = (puedeCrear ? '<button class="boton primario" id="btnNueva">+ Nueva orden</button>' : '') +
       '<div class="filtro"><button data-f="abiertas">Abiertas</button><button data-f="todas">Todas</button></div>' +
       '<div id="listaOrdenes"><div class="cargando">Cargando órdenes…</div></div>';
@@ -759,7 +759,7 @@
       };
     };
     $('pdfDetalle').onclick = () => generarPDF({ orden: o, inventario: r.inventario, operaciones: r.operaciones, garantias: r.garantias }, $('pdfDetalle'));
-    pintarSecciones(numero, r, puedeBorrar);
+    pintarSecciones(numero, r, OFICINA.indexOf(normal(Api.sesion().usuario.rol)) >= 0);
     if (puedeAsignar) $('asignarDetalle').onclick = () => { abrir('asignar'); pantallaAsignarOrden(numero); };
   }
 
@@ -1062,6 +1062,13 @@
       '<div class="tarjeta"><h2>Del labor time (FAW)</h2><div style="display:flex;gap:8px"><input id="buscaLT" placeholder="Ej. embrague, frenos, turbo"><button type="button" class="boton claro" style="width:auto" id="btnLT">Buscar</button></div><div id="resLT"></div></div>' +
       '<div class="tarjeta"><h2>Otra operación</h2><input id="opManual" placeholder="Descripción"><div class="dos" style="margin-top:8px"><input id="hManual" inputmode="decimal" placeholder="Horas"><button type="button" class="boton claro" id="btnManual">+ Agregar</button></div><div id="listaManual"></div></div>' +
       '<div class="tarjeta"><label class="campo"><span>Mecánico del servicio (y de los extras que no tengan otra persona)</span><select id="selTec">' + opcionesTec(mecServicio) + '</select></label>' +
+      '<div class="apoyo"><div class="paso-titulo">🤝 Apoyo al mismo tiempo (opcional)</div>' +
+        '<p class="nota" style="margin-top:2px">Otra persona trabaja a la vez con su propia tarea y su propio reloj (ej. el coordinador escanea el motor).</p>' +
+        '<select id="apPersona" style="font-size:16px;padding:10px">' + opcionesTec('', 'Elige quién apoya') + '</select>' +
+        '<div class="opciones" style="margin:8px 0">' + ['Escaneo de motor', 'Diagnóstico eléctrico', 'Prueba de camino', 'Lavado de unidad'].map((x) =>
+          '<button type="button" class="opcion" data-aptarea="' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>' +
+        '<div class="dos"><input id="apTarea" placeholder="Tarea"><input id="apHoras" inputmode="decimal" placeholder="Horas (opcional)"></div>' +
+        '<button type="button" class="boton claro" style="margin-top:8px" id="btnApoyo">＋ Agregar apoyo</button></div>' +
       '<div id="resumenAsig" class="nota" style="margin-bottom:10px"></div>' +
       '<p class="error" id="errAsig" hidden></p><button class="boton primario" id="btnAsignar">Asignar</button>' +
       '<p class="nota">A cada persona le llega por Telegram solo lo suyo, con la lista de lo que incluye y el botón ▶ Iniciar.</p></div>';
@@ -1138,6 +1145,25 @@
           bt.onclick = () => { const x = res[+bt.dataset.lt]; carrito.push({ operacion: x.descripcion, horas: x.horas, codigo: x.codigo, origen: 'LaborTime ' + x.familia }); pintarExtra(); actualizarBoton(); aviso('Agregada: ' + x.descripcion); };
         });
       } catch (e) { $('resLT').innerHTML = '<p class="error">' + esc(e.message) + '</p>'; }
+    };
+    // Apoyo: una tarea propia para otra persona, al mismo tiempo que el servicio
+    v.querySelectorAll('[data-aptarea]').forEach((x) => { x.onclick = () => {
+      $('apTarea').value = x.dataset.aptarea;
+      v.querySelectorAll('[data-aptarea]').forEach((y) => y.setAttribute('aria-pressed', y === x));
+    }; });
+    $('btnApoyo').onclick = () => {
+      const quien = $('apPersona').value, tarea = $('apTarea').value.trim();
+      const h = Number(String($('apHoras').value || '0').replace(',', '.'));
+      const principal = $('selTec').value || mecServicio;
+      if (!quien) return err('Elige quién apoya.');
+      if (!tarea) return err('Escribe o elige la tarea del apoyo.');
+      if (!(h >= 0)) return err('Las horas deben ser un número (ej. 0.5) o déjalas vacías.');
+      if (principal && normal(quien) === normal(principal)) return err(quien + ' ya es el mecánico del servicio: elige a otra persona para el apoyo.');
+      carrito.push({ operacion: '🤝 Apoyo: ' + tarea, horas: h, mecanico: quien, origen: 'Apoyo',
+        detalle: 'Apoyo al mismo tiempo que ' + (principal || 'el mecánico del servicio') + '. Usa tus propios botones Iniciar / Pausar / Terminar.' });
+      $('apTarea').value = ''; $('apHoras').value = ''; $('apPersona').value = '';
+      v.querySelectorAll('[data-aptarea]').forEach((y) => y.setAttribute('aria-pressed', false));
+      err(''); pintarExtra(); actualizarBoton(); aviso('🤝 Apoyo agregado: ' + quien + ' · ' + tarea);
     };
     $('btnLT').onclick = buscarLT;
     $('buscaLT').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); buscarLT(); } });

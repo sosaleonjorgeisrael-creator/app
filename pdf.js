@@ -78,7 +78,8 @@ window.PDFOrden = (function () {
     fila([['Número VIN', v('VIN'), 2], ['Modelo', v('Modelo'), 1], ['Año modelo', v('Anio_modelo'), 0.8], ['No. de motor', v('No_motor'), 1.3]]);
     fila([['Placas', v('Placas'), 1], ['Kilometraje', v('Kilometraje') ? Number(v('Kilometraje')).toLocaleString('es-MX') : '', 1], ['Color', v('Color'), 1],
       ['Tipo de carrocería', v('Tipo_carroceria'), 1], ['Fecha de venta', v('Fecha_venta'), 1]]);
-    fila([['Nivel de combustible', v('Nivel_combustible')], ['Nivel de urea', v('Nivel_urea_pct') ? v('Nivel_urea_pct') + ' %' : '']]);
+    const pct = (x) => /^\d+$/.test(x) ? x + ' %' : x;
+    fila([['Nivel de combustible', pct(v('Nivel_combustible'))], ['Nivel de urea', pct(v('Nivel_urea_pct'))]]);
 
     titulo('3. SERVICIO SOLICITADO');
     fila([['Tipo de servicio (portal)', v('Tipo_servicio'), 1], ['Detalle', v('Tipos_servicio_app'), 2]]);

@@ -206,7 +206,7 @@
   // ---------------------------------------------------------------- 9b: órdenes (asesor)
   const cacheDatos = {};
   async function datosBase() {
-    if (!cacheDatos.listas) cacheDatos.listas = (await Api.llamar('listas')).listas;
+    if (!cacheDatos.listas) { const rl = await Api.llamar('listas'); cacheDatos.listas = rl.listas; cacheDatos.sinUrea = rl.sinUrea; }
     if (!cacheDatos.modelos) cacheDatos.modelos = (await Api.llamar('modelos')).modelos;
     if (!cacheDatos.vins && !cacheDatos.cargandoVins) {
       cacheDatos.cargandoVins = true;
@@ -237,6 +237,33 @@
     return i < 0 ? esc(vin) : esc(vin.slice(0, i)) + '<mark>' + esc(vin.slice(i, i + q.length)) + '</mark>' + esc(vin.slice(i + q.length));
   }
   const valores = (lista) => ((cacheDatos.listas || {})[lista] || []).map((x) => x.valor);
+  // Modelos sin urea (gas o gasolina): lista editable en Config → modelos_sin_urea
+  const SIN_UREA_DEFECTO = 'T80, X30, T30, T32, T50, 480G, 430G, 580G';
+  function sinUrea(modelo) {
+    const m = ' ' + String(modelo || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ') + ' ';
+    return String(cacheDatos.sinUrea || SIN_UREA_DEFECTO).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)
+      .some((x) => m.indexOf(' ' + x + ' ') >= 0);
+  }
+  // Barra deslizable de 0 a 100 % de 1 en 1 (combustible y urea)
+  function barraNivel(k, etiqueta, valor) {
+    const n = /^\d+$/.test(String(valor || '')) ? Number(valor) : null;
+    return '<div class="campo nivel"><span>' + etiqueta + '</span>' +
+      '<div class="nivel-num" id="num_' + k + '">' + (n === null ? 'Mueve la barra' : n + ' %') + '</div>' +
+      '<input type="range" min="0" max="100" step="1" data-nivel="' + k + '" value="' + (n === null ? 50 : n) + '"' + (n === null ? ' class="sin-mover"' : '') + ' aria-label="' + esc(etiqueta) + '">' +
+      '<div class="nivel-marcas"><i>0</i><i>¼</i><i>½</i><i>¾</i><i>100 %</i></div></div>';
+  }
+  function prepararBarras(raiz, d, guardar) {
+    raiz.querySelectorAll('[data-nivel]').forEach((r) => {
+      const k = r.dataset.nivel;
+      const pintar = () => { r.style.setProperty('--p', r.value + '%'); };
+      pintar();
+      r.addEventListener('input', () => {
+        r.classList.remove('sin-mover'); pintar();
+        d[k] = r.value; $('num_' + k).textContent = r.value + ' %'; guardar();
+      });
+    });
+  }
+  const conPct = (x) => /^\d+$/.test(String(x || '')) ? x + ' %' : (x || '');
   let filtroOrdenes = 'abiertas';
 
   async function pantallaOrdenes() {
@@ -310,8 +337,9 @@
         '<div class="dos">' + campo('Kilometraje', 'Kilometraje', 'inputmode="numeric"') + campo('Placas', 'Placas') + '</div>' +
         '<div class="dos">' + campo('Color', 'Color') + campo('Anio_modelo', 'Año modelo', 'inputmode="numeric" maxlength="4"') + '</div>' +
         '<label class="campo"><span>Tipo de carrocería</span>' + opciones('TipoCarroceria', [d.Tipo_carroceria || ''], 'data-carroceria') + '</label>' +
-        '<label class="campo"><span>Nivel de combustible</span>' + opciones('NivelCombustible', [d.Nivel_combustible || ''], 'data-combustible') + '</label>' +
-        campo('Nivel_urea_pct', 'Nivel de urea (%)', 'inputmode="numeric" maxlength="3"');
+        barraNivel('Nivel_combustible', '⛽ Nivel de combustible', d.Nivel_combustible) +
+        '<div id="cajaUrea"' + (sinUrea(d.Modelo) ? ' hidden' : '') + '>' + barraNivel('Nivel_urea_pct', '💧 Nivel de urea', d.Nivel_urea_pct) + '</div>' +
+        '<p class="nota" id="notaUrea"' + (sinUrea(d.Modelo) ? '' : ' hidden') + '>💧 Urea: no aplica para este modelo (gas o gasolina).</p>';
     } else if (paso === 2) {
       cuerpo = '<input type="file" id="archivoCSF" accept="application/pdf,.pdf" hidden>' +
         '<button type="button" class="boton claro" id="btnCSF">📄 Cargar constancia de situación fiscal (PDF)</button>' +
@@ -370,7 +398,11 @@
 
     if (paso === 1) {
       unaOpcion('data-carroceria', 'Tipo_carroceria');
-      unaOpcion('data-combustible', 'Nivel_combustible');
+      prepararBarras(v, d, () => guardarBorrador(b));
+      v.querySelector('[data-k="Modelo"]').addEventListener('change', (e) => {
+        const no = sinUrea(e.target.value);
+        $('cajaUrea').hidden = no; $('notaUrea').hidden = !no;
+      });
       const pintarVin = () => {
         const vin = $('inVin').value.toUpperCase().replace(/\s/g, '');
         const est = $('vinEstado');
@@ -473,6 +505,9 @@
         if (!d.Modelo) return error('Elige el modelo.');
         if (!/^\d+$/.test(String(d.Kilometraje || '').replace(/,/g, ''))) return error('Escribe el kilometraje (solo números).');
         d.Kilometraje = String(d.Kilometraje).replace(/,/g, '');
+        if (!/^\d+$/.test(String(d.Nivel_combustible || ''))) return error('Mueve la barra del nivel de combustible.');
+        if (sinUrea(d.Modelo)) d.Nivel_urea_pct = 'No aplica';
+        else if (!/^\d+$/.test(String(d.Nivel_urea_pct || ''))) return error('Mueve la barra del nivel de urea.');
         guardarBorrador(b);
       }
       if (paso === 2) {
@@ -832,6 +867,7 @@
       const valor = (k) => {
         if (k === 'Mecanicos_asignados') return o[k] || mecs;
         if (k === 'Kilometraje' && o[k]) return String(Number(o[k]) || o[k]);
+        if (k === 'Nivel_combustible' || k === 'Nivel_urea_pct') return conPct(o[k]);
         return o[k] === undefined || o[k] === null ? '' : String(o[k]);
       };
       const todo = [];
